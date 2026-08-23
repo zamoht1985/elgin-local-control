@@ -9,6 +9,7 @@ def test_control_panel_is_served() -> None:
     assert "Elgin Local Control" in response.text
     assert 'id="gauge"' in response.text
     assert 'id="device-list"' in response.text
+    assert 'class="panel hero device-detail" hidden' in response.text
     assert "Ajustes de clima" in response.text
     assert "@media(max-width:520px)" in response.text
 
