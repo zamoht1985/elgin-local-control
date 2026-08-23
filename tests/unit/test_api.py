@@ -7,6 +7,9 @@ def test_control_panel_is_served() -> None:
     response = TestClient(app).get("/")
     assert response.status_code == 200
     assert "Elgin Local Control" in response.text
+    assert 'id="gauge"' in response.text
+    assert "Ajustes de clima" in response.text
+    assert "@media(max-width:520px)" in response.text
 
 
 def test_health_reports_boolean_read_only_mode() -> None:
