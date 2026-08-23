@@ -51,3 +51,23 @@ def test_family_login_rejects_wrong_password(monkeypatch) -> None:
         "/api/auth/login", json={"password": "wrong"}
     )
     assert response.status_code == 401
+
+
+def test_climate_endpoint_validates_temperature(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    response = TestClient(app).post(
+        "/api/cloud/climate",
+        headers={"Authorization": "Bearer test-secret"},
+        json={"temperature": 15.5},
+    )
+    assert response.status_code == 422
+
+
+def test_climate_endpoint_requires_a_value(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    response = TestClient(app).post(
+        "/api/cloud/climate",
+        headers={"Authorization": "Bearer test-secret"},
+        json={},
+    )
+    assert response.status_code == 422

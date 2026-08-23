@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import time
 from collections import defaultdict, deque
 from hashlib import sha256
 from importlib import resources
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
 from .config import Settings
@@ -23,6 +25,7 @@ SESSION_SECONDS = 60 * 60 * 24 * 30
 LOGIN_WINDOW_SECONDS = 60 * 15
 LOGIN_MAX_FAILURES = 5
 login_failures: dict[str, deque[float]] = defaultdict(deque)
+write_lock = asyncio.Lock()
 
 
 def _session_value(expires_at: int) -> str:
@@ -84,6 +87,18 @@ class PowerRequest(BaseModel):
 
 class LoginRequest(BaseModel):
     password: str
+
+
+class ClimateRequest(BaseModel):
+    temperature: Annotated[float | None, Field(ge=16, le=32, multiple_of=0.5)] = None
+    mode: Literal["cool", "heat", "dry", "fan", "auto"] | None = None
+    fan: Literal["auto", "low", "medium", "high", "turbo", "mute"] | None = None
+
+    @model_validator(mode="after")
+    def require_a_change(self) -> "ClimateRequest":
+        if self.temperature is None and self.mode is None and self.fan is None:
+            raise ValueError("at least one climate value is required")
+        return self
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -186,11 +201,39 @@ async def cloud_power(request: PowerRequest) -> dict[str, object]:
 
     username, password = require_cloud_credentials()
     try:
-        result = await AuxCloudClient(settings.cloud_region).set_power_confirmed(
-            username, password, request.value
-        )
+        async with write_lock:
+            result = await AuxCloudClient(settings.cloud_region).set_power_confirmed(
+                username, password, request.value
+            )
     except AuxCloudError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not result["confirmed"]:
         raise HTTPException(status_code=504, detail="device did not confirm requested state")
+    return result
+
+
+@app.post("/api/cloud/climate", dependencies=[Depends(require_api_token)])
+async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
+    if settings.read_only:
+        raise HTTPException(status_code=403, detail="server is in read-only mode")
+    from .cloud import AuxCloudClient, AuxCloudError
+
+    username, password = require_cloud_credentials()
+    try:
+        async with write_lock:
+            result = await AuxCloudClient(settings.cloud_region).set_climate_confirmed(
+                username,
+                password,
+                temperature=request.temperature,
+                mode=request.mode,
+                fan=request.fan,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except AuxCloudError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if not result["confirmed"]:
+        raise HTTPException(
+            status_code=504, detail="device did not confirm requested climate state"
+        )
     return result
