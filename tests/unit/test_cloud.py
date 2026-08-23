@@ -1,6 +1,14 @@
 import hashlib
 
-from elgin_control.cloud import AES_INITIAL_VECTOR, AuxCloudClient, _encrypt_login_body
+import pytest
+
+from elgin_control.cloud import (
+    AES_INITIAL_VECTOR,
+    AuxCloudClient,
+    AuxCloudError,
+    CloudDevice,
+    _encrypt_login_body,
+)
 
 
 def test_login_encryption_is_block_aligned_and_not_plaintext() -> None:
@@ -20,3 +28,24 @@ def test_normalize_known_ac_state() -> None:
     assert state["target_temperature"] == 23.5
     assert state["mode"] == "cool"
     assert state["fan_mode"] == "low"
+
+
+def test_select_device_uses_requested_endpoint() -> None:
+    first = CloudDevice("device-1", "Quarto", None, None, {})
+    second = CloudDevice("device-2", "Suíte", None, None, {})
+
+    selected = AuxCloudClient._select_device([first, second], "device-2")
+
+    assert selected is second
+
+
+def test_select_device_requires_id_when_multiple_exist() -> None:
+    devices = [
+        CloudDevice("device-1", "Quarto", None, None, {}),
+        CloudDevice("device-2", "Suíte", None, None, {}),
+    ]
+
+    with pytest.raises(AuxCloudError) as error:
+        AuxCloudClient._select_device(devices, None)
+
+    assert error.value.status == "ambiguous_device"

@@ -71,11 +71,15 @@ Para ler o estado operacional real:
 .\.venv\Scripts\python.exe -m elgin_control cloud-state
 ```
 
+A interface web lista todos os dispositivos próprios e compartilhados da conta,
+com nome, energia e temperatura configurada. Cada comando inclui o `endpoint_id`
+do cartão selecionado, evitando ambiguidade quando houver mais de um aparelho.
+
 Após validar a leitura, um comando de energia exige desativar conscientemente
 `READ_ONLY` e acrescentar a confirmação explícita:
 
 ```powershell
-.\.venv\Scripts\python.exe -m elgin_control cloud-power on --confirm-write
+.\.venv\Scripts\python.exe -m elgin_control cloud-power on --device-id ENDPOINT_ID --confirm-write
 ```
 
 O comando consulta o estado antes e depois e falha se o valor efetivo não for
@@ -84,5 +88,5 @@ confirmado pelo aparelho.
 Temperatura, modo e ventilação usam o mesmo mecanismo:
 
 ```powershell
-.\.venv\Scripts\python.exe -m elgin_control cloud-set --temperature 23 --mode cool --fan auto --confirm-write
+.\.venv\Scripts\python.exe -m elgin_control cloud-set --device-id ENDPOINT_ID --temperature 23 --mode cool --fan auto --confirm-write
 ```

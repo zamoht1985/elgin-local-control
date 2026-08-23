@@ -8,6 +8,7 @@ def test_control_panel_is_served() -> None:
     assert response.status_code == 200
     assert "Elgin Local Control" in response.text
     assert 'id="gauge"' in response.text
+    assert 'id="device-list"' in response.text
     assert "Ajustes de clima" in response.text
     assert "@media(max-width:520px)" in response.text
 
@@ -61,7 +62,7 @@ def test_climate_endpoint_validates_temperature(monkeypatch) -> None:
     response = TestClient(app).post(
         "/api/cloud/climate",
         headers={"Authorization": "Bearer test-secret"},
-        json={"temperature": 15.5},
+        json={"device_id": "device-1", "temperature": 15.5},
     )
     assert response.status_code == 422
 
@@ -71,6 +72,16 @@ def test_climate_endpoint_requires_a_value(monkeypatch) -> None:
     response = TestClient(app).post(
         "/api/cloud/climate",
         headers={"Authorization": "Bearer test-secret"},
-        json={},
+        json={"device_id": "device-1"},
+    )
+    assert response.status_code == 422
+
+
+def test_power_endpoint_requires_device_id(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    response = TestClient(app).post(
+        "/api/cloud/power",
+        headers={"Authorization": "Bearer test-secret"},
+        json={"value": True},
     )
     assert response.status_code == 422

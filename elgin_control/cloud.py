@@ -368,31 +368,60 @@ class AuxCloudClient:
 
     async def read_all_states(self, username: str, password: str) -> dict[str, Any]:
         await self.login(username, password)
-        families = await self.list_families()
+        devices = await self._list_account_devices()
         results: list[dict[str, Any]] = []
-        for family in families:
-            devices = await self.list_devices(str(family.get("familyid", "")))
-            for device in devices:
+        for device in devices:
+            try:
                 params = await self.get_device_params(device)
                 results.append(
                     {"device": device.public_dict(), "state": self.normalize_ac_state(params)}
                 )
+            except (AuxCloudError, aiohttp.ClientError, TimeoutError) as exc:
+                results.append(
+                    {"device": device.public_dict(), "state": None, "error": str(exc)}
+                )
         return {"login": "ok", "devices": results}
 
-    async def set_power_confirmed(
-        self, username: str, password: str, value: bool
-    ) -> dict[str, Any]:
-        """Set power on the only account device and confirm through a fresh read."""
-        await self.login(username, password)
-        families = await self.list_families()
-        devices: list[CloudDevice] = []
-        for family in families:
-            devices.extend(await self.list_devices(str(family.get("familyid", ""))))
+    async def _list_account_devices(self) -> list[CloudDevice]:
+        """Return owned and shared devices once, even across multiple families."""
+        unique: dict[str, CloudDevice] = {}
+        for family in await self.list_families():
+            family_id = str(family.get("familyid", ""))
+            for device in await self.list_devices(family_id):
+                unique[device.endpoint_id] = device
+            for device in await self.list_shared_devices(family_id):
+                unique.setdefault(device.endpoint_id, device)
+        return list(unique.values())
+
+    @staticmethod
+    def _select_device(
+        devices: list[CloudDevice], endpoint_id: str | None
+    ) -> CloudDevice:
+        if endpoint_id:
+            for device in devices:
+                if device.endpoint_id == endpoint_id:
+                    return device
+            raise AuxCloudError(
+                "device", "not_found", f"device {endpoint_id} is not available"
+            )
         if len(devices) != 1:
             raise AuxCloudError(
-                "power", "ambiguous_device", f"expected one device, found {len(devices)}"
+                "device",
+                "ambiguous_device",
+                f"device_id is required; found {len(devices)} devices",
             )
-        device = devices[0]
+        return devices[0]
+
+    async def set_power_confirmed(
+        self,
+        username: str,
+        password: str,
+        value: bool,
+        endpoint_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Set power on one selected account device and confirm with a fresh read."""
+        await self.login(username, password)
+        device = self._select_device(await self._list_account_devices(), endpoint_id)
         before_params = await self.get_device_params(device)
         before = self.normalize_ac_state(before_params)
         await self.set_device_params(device, {"pwr": 1 if value else 0})
@@ -416,6 +445,7 @@ class AuxCloudClient:
         username: str,
         password: str,
         *,
+        endpoint_id: str | None = None,
         temperature: float | None = None,
         mode: str | None = None,
         fan: str | None = None,
@@ -433,15 +463,7 @@ class AuxCloudClient:
             raise ValueError("at least one climate value is required")
 
         await self.login(username, password)
-        families = await self.list_families()
-        devices: list[CloudDevice] = []
-        for family in families:
-            devices.extend(await self.list_devices(str(family.get("familyid", ""))))
-        if len(devices) != 1:
-            raise AuxCloudError(
-                "climate", "ambiguous_device", f"expected one device, found {len(devices)}"
-            )
-        device = devices[0]
+        device = self._select_device(await self._list_account_devices(), endpoint_id)
         before = self.normalize_ac_state(
             await self.get_device_params(device)
         )

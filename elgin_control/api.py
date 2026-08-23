@@ -82,6 +82,7 @@ def require_cloud_credentials() -> tuple[str, str]:
 
 
 class PowerRequest(BaseModel):
+    device_id: Annotated[str, Field(min_length=1, max_length=128)]
     value: bool
 
 
@@ -90,6 +91,7 @@ class LoginRequest(BaseModel):
 
 
 class ClimateRequest(BaseModel):
+    device_id: Annotated[str, Field(min_length=1, max_length=128)]
     temperature: Annotated[float | None, Field(ge=16, le=32, multiple_of=0.5)] = None
     mode: Literal["cool", "heat", "dry", "fan", "auto"] | None = None
     fan: Literal["auto", "low", "medium", "high", "turbo", "mute"] | None = None
@@ -203,7 +205,7 @@ async def cloud_power(request: PowerRequest) -> dict[str, object]:
     try:
         async with write_lock:
             result = await AuxCloudClient(settings.cloud_region).set_power_confirmed(
-                username, password, request.value
+                username, password, request.value, endpoint_id=request.device_id
             )
     except AuxCloudError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -224,6 +226,7 @@ async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
             result = await AuxCloudClient(settings.cloud_region).set_climate_confirmed(
                 username,
                 password,
+                endpoint_id=request.device_id,
                 temperature=request.temperature,
                 mode=request.mode,
                 fan=request.fan,

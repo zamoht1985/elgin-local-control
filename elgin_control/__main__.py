@@ -48,6 +48,7 @@ def main() -> None:
         "cloud-power", help="set power and confirm with a fresh device read"
     )
     cloud_power.add_argument("value", choices=("on", "off"))
+    cloud_power.add_argument("--device-id")
     cloud_power.add_argument(
         "--confirm-write",
         action="store_true",
@@ -57,6 +58,7 @@ def main() -> None:
         "cloud-set", help="set temperature/mode/fan and confirm with a fresh read"
     )
     cloud_set.add_argument("--temperature", type=float)
+    cloud_set.add_argument("--device-id")
     cloud_set.add_argument("--mode", choices=("auto", "cool", "dry", "fan", "heat"))
     cloud_set.add_argument(
         "--fan", choices=("auto", "low", "medium", "high", "turbo", "mute")
@@ -150,7 +152,10 @@ def main() -> None:
         try:
             result = asyncio.run(
                 AuxCloudClient(settings.cloud_region).set_power_confirmed(
-                    settings.cloud_username, settings.cloud_password, requested
+                    settings.cloud_username,
+                    settings.cloud_password,
+                    requested,
+                    endpoint_id=args.device_id,
                 )
             )
         except AuxCloudError as exc:
@@ -178,6 +183,7 @@ def main() -> None:
                 AuxCloudClient(settings.cloud_region).set_climate_confirmed(
                     settings.cloud_username,
                     settings.cloud_password,
+                    endpoint_id=args.device_id,
                     temperature=args.temperature,
                     mode=args.mode,
                     fan=args.fan,
