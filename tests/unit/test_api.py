@@ -3,6 +3,12 @@ from fastapi.testclient import TestClient
 from elgin_control.api import app, settings
 
 
+def test_control_panel_is_served() -> None:
+    response = TestClient(app).get("/")
+    assert response.status_code == 200
+    assert "Elgin Local Control" in response.text
+
+
 def test_health_reports_boolean_read_only_mode() -> None:
     response = TestClient(app).get("/api/health")
     assert response.status_code == 200

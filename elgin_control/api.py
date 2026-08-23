@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hmac
+from importlib import resources
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
@@ -43,6 +45,13 @@ def require_cloud_credentials() -> tuple[str, str]:
 
 class PowerRequest(BaseModel):
     value: bool
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+async def control_panel() -> str:
+    return resources.files("elgin_control").joinpath("static/index.html").read_text(
+        encoding="utf-8"
+    )
 
 
 @app.get("/api/health")

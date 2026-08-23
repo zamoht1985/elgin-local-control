@@ -23,5 +23,8 @@ elgin-control = "elgin_control.__main__:main"
 [tool.setuptools.packages.find]
 include = ["elgin_control*"]
 
+[tool.setuptools.package-data]
+elgin_control = ["static/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
