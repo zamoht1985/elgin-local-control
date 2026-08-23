@@ -27,3 +27,27 @@ def test_cloud_endpoint_rejects_wrong_token(monkeypatch) -> None:
         "/api/cloud/state", headers={"Authorization": "Bearer wrong"}
     )
     assert response.status_code == 401
+
+
+def test_family_login_creates_secure_session(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "family_password", "family-password")
+    client = TestClient(app, base_url="https://testserver")
+
+    login = client.post("/api/auth/login", json={"password": "family-password"})
+
+    assert login.status_code == 200
+    cookie = login.headers["set-cookie"]
+    assert "HttpOnly" in cookie
+    assert "Secure" in cookie
+    assert "SameSite=strict" in cookie
+    assert client.get("/api/auth/session").json() == {"authenticated": True}
+
+
+def test_family_login_rejects_wrong_password(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "family_password", "family-password")
+    response = TestClient(app, base_url="https://testserver").post(
+        "/api/auth/login", json={"password": "wrong"}
+    )
+    assert response.status_code == 401

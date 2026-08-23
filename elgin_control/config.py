@@ -38,6 +38,7 @@ class Settings:
     cloud_username: str | None = None
     cloud_password: str | None = None
     api_token: str | None = None
+    family_password: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -51,4 +52,5 @@ class Settings:
             cloud_username=os.getenv("AUX_CLOUD_EMAIL") or None,
             cloud_password=os.getenv("AUX_CLOUD_PASSWORD") or None,
             api_token=os.getenv("ELGIN_API_TOKEN") or None,
+            family_password=os.getenv("ELGIN_FAMILY_PASSWORD") or None,
         )

@@ -35,13 +35,13 @@
     <h1>Elgin Local Control</h1>
     <p class="muted">Controle seguro do seu ar-condicionado</p>
 
-    <section class="card">
-      <label for="token">Token de acesso</label>
-      <input id="token" type="password" autocomplete="off" placeholder="Cole o ELGIN_API_TOKEN">
-      <button class="secondary" id="save">Salvar e conectar</button>
+    <section class="card" id="login-card">
+      <label for="password">Senha da família</label>
+      <input id="password" type="password" autocomplete="current-password" placeholder="Digite a senha">
+      <button class="secondary" id="login">Entrar</button>
     </section>
 
-    <section class="card">
+    <section class="card" id="control-card" hidden>
       <div class="status"><span class="dot" id="dot"></span><strong id="device">Aguardando conexão</strong></div>
       <dl>
         <div><dt>Estado</dt><dd id="power">—</dd></div>
@@ -54,24 +54,34 @@
         <button class="danger command" data-power="false">Desligar</button>
       </div>
       <button class="secondary" id="refresh">Atualizar estado</button>
+      <button class="secondary" id="logout">Sair deste aparelho</button>
     </section>
     <p id="message" role="status"></p>
   </main>
   <script>
-    const tokenInput = document.querySelector('#token');
+    const passwordInput = document.querySelector('#password');
     const message = document.querySelector('#message');
     const controls = [...document.querySelectorAll('button')];
-    tokenInput.value = localStorage.getItem('elginApiToken') || '';
 
     const labels = { cool: 'Frio', heat: 'Quente', dry: 'Desumidificar', fan: 'Ventilar', auto: 'Automático', high: 'Alta', medium: 'Média', low: 'Baixa', turbo: 'Turbo', mute: 'Silenciosa' };
-    function headers() { return { 'Authorization': `Bearer ${tokenInput.value.trim()}`, 'Content-Type': 'application/json' }; }
     function busy(value) { controls.forEach(button => button.disabled = value); }
     function show(text, error = false) { message.textContent = text; message.style.color = error ? '#ff8f8f' : '#f7c873'; }
+    function setAuthenticated(value) {
+      document.querySelector('#login-card').hidden = value;
+      document.querySelector('#control-card').hidden = !value;
+    }
 
     async function request(path, options = {}) {
-      const response = await fetch(path, { ...options, headers: headers() });
+      const response = await fetch(path, {
+        ...options,
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+      });
       const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.detail || `Erro HTTP ${response.status}`);
+      if (!response.ok) {
+        if (response.status === 401) setAuthenticated(false);
+        throw new Error(body.detail || `Erro HTTP ${response.status}`);
+      }
       return body;
     }
 
@@ -88,18 +98,33 @@
     }
 
     async function refresh() {
-      if (!tokenInput.value.trim()) return show('Informe o token de acesso.', true);
       busy(true); show('Consultando equipamento…');
       try { render(await request('/api/cloud/state')); show('Estado atualizado.'); }
       catch (error) { show(error.message, true); }
       finally { busy(false); }
     }
 
-    document.querySelector('#save').addEventListener('click', () => {
-      localStorage.setItem('elginApiToken', tokenInput.value.trim());
-      refresh();
+    async function login() {
+      if (!passwordInput.value) return show('Informe a senha da família.', true);
+      busy(true); show('Entrando…');
+      try {
+        await request('/api/auth/login', { method: 'POST', body: JSON.stringify({ password: passwordInput.value }) });
+        passwordInput.value = '';
+        setAuthenticated(true);
+        await refresh();
+      } catch (error) { show(error.message, true); }
+      finally { busy(false); }
+    }
+
+    document.querySelector('#login').addEventListener('click', login);
+    passwordInput.addEventListener('keydown', event => {
+      if (event.key === 'Enter') login();
     });
     document.querySelector('#refresh').addEventListener('click', refresh);
+    document.querySelector('#logout').addEventListener('click', async () => {
+      await request('/api/auth/logout', { method: 'POST' });
+      setAuthenticated(false); show('Sessão encerrada.');
+    });
     document.querySelectorAll('.command').forEach(button => button.addEventListener('click', async () => {
       busy(true); show(button.dataset.power === 'true' ? 'Ligando…' : 'Desligando…');
       try {
@@ -107,7 +132,10 @@
         await refresh(); show('Comando confirmado pelo equipamento.');
       } catch (error) { show(error.message, true); busy(false); }
     }));
-    if (tokenInput.value) refresh();
+    request('/api/auth/session').then(session => {
+      setAuthenticated(session.authenticated);
+      if (session.authenticated) refresh();
+    }).catch(error => show(error.message, true));
   </script>
 </body>
 </html>

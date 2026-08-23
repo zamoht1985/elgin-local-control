@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hmac
+import time
+from collections import defaultdict, deque
+from hashlib import sha256
 from importlib import resources
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
@@ -15,9 +18,39 @@ from .diagnostics import diagnose
 settings = Settings.from_env()
 app = FastAPI(title="Elgin Local Control", version=__version__)
 bearer = HTTPBearer(auto_error=False)
+SESSION_COOKIE = "elgin_session"
+SESSION_SECONDS = 60 * 60 * 24 * 30
+LOGIN_WINDOW_SECONDS = 60 * 15
+LOGIN_MAX_FAILURES = 5
+login_failures: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _session_value(expires_at: int) -> str:
+    if not settings.api_token:
+        raise RuntimeError("ELGIN_API_TOKEN is not configured")
+    payload = f"family:{expires_at}"
+    signature = hmac.new(
+        settings.api_token.encode(), payload.encode(), sha256
+    ).hexdigest()
+    return f"{expires_at}.{signature}"
+
+
+def _valid_session(value: str | None) -> bool:
+    if not value or not settings.api_token:
+        return False
+    try:
+        expires_text, supplied_signature = value.split(".", 1)
+        expires_at = int(expires_text)
+    except (TypeError, ValueError):
+        return False
+    if expires_at < int(time.time()):
+        return False
+    expected = _session_value(expires_at).split(".", 1)[1]
+    return hmac.compare_digest(supplied_signature, expected)
 
 
 def require_api_token(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
 ) -> None:
     if not settings.api_token:
@@ -26,7 +59,9 @@ def require_api_token(
             detail="ELGIN_API_TOKEN is not configured",
         )
     supplied = credentials.credentials if credentials else ""
-    if not hmac.compare_digest(supplied, settings.api_token):
+    token_valid = hmac.compare_digest(supplied, settings.api_token)
+    session_valid = _valid_session(request.cookies.get(SESSION_COOKIE))
+    if not token_valid and not session_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid API token",
@@ -47,6 +82,10 @@ class PowerRequest(BaseModel):
     value: bool
 
 
+class LoginRequest(BaseModel):
+    password: str
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 async def control_panel() -> str:
     return resources.files("elgin_control").joinpath("static/index.html").read_text(
@@ -57,6 +96,49 @@ async def control_panel() -> str:
 @app.get("/api/health")
 async def health() -> dict[str, object]:
     return {"status": "ok", "version": __version__, "read_only": settings.read_only}
+
+
+@app.get("/api/auth/session")
+async def auth_session(request: Request) -> dict[str, bool]:
+    return {"authenticated": _valid_session(request.cookies.get(SESSION_COOKIE))}
+
+
+@app.post("/api/auth/login")
+async def auth_login(request: Request, login: LoginRequest) -> Response:
+    if not settings.family_password or not settings.api_token:
+        raise HTTPException(status_code=503, detail="family login is not configured")
+
+    client = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    failures = login_failures[client]
+    while failures and now - failures[0] > LOGIN_WINDOW_SECONDS:
+        failures.popleft()
+    if len(failures) >= LOGIN_MAX_FAILURES:
+        raise HTTPException(status_code=429, detail="too many login attempts; try later")
+    if not hmac.compare_digest(login.password, settings.family_password):
+        failures.append(now)
+        raise HTTPException(status_code=401, detail="invalid password")
+
+    failures.clear()
+    expires_at = int(time.time()) + SESSION_SECONDS
+    response = JSONResponse({"authenticated": True})
+    response.set_cookie(
+        SESSION_COOKIE,
+        _session_value(expires_at),
+        max_age=SESSION_SECONDS,
+        httponly=True,
+        secure=True,
+        samesite="strict",
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/auth/logout")
+async def auth_logout() -> Response:
+    response = JSONResponse({"authenticated": False})
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=True, samesite="strict")
+    return response
 
 
 @app.post("/api/devices/diagnose")

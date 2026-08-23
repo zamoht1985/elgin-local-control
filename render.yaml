@@ -20,3 +20,5 @@ services:
         sync: false
       - key: ELGIN_API_TOKEN
         sync: false
+      - key: ELGIN_FAMILY_PASSWORD
+        sync: false
