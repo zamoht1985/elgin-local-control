@@ -1,0 +1,54 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def load_dotenv(path: str | Path = ".env") -> None:
+    """Load simple KEY=VALUE entries without overriding process variables."""
+    env_path = Path(path)
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, value)
+
+
+@dataclass(slots=True)
+class Settings:
+    read_only: bool = True
+    bind: str = "0.0.0.0"
+    port: int = 8000
+    probe_timeout: float = 3.0
+    cloud_region: str = "usa"
+    cloud_username: str | None = None
+    cloud_password: str | None = None
+    api_token: str | None = None
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        load_dotenv()
+        return cls(
+            read_only=_bool_env("READ_ONLY", True),
+            bind=os.getenv("ELGIN_BIND", "0.0.0.0"),
+            port=int(os.getenv("ELGIN_PORT", "8000")),
+            probe_timeout=float(os.getenv("ELGIN_PROBE_TIMEOUT", "3")),
+            cloud_region=os.getenv("AUX_CLOUD_REGION", "usa").lower(),
+            cloud_username=os.getenv("AUX_CLOUD_EMAIL") or None,
+            cloud_password=os.getenv("AUX_CLOUD_PASSWORD") or None,
+            api_token=os.getenv("ELGIN_API_TOKEN") or None,
+        )

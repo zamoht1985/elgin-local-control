@@ -1,0 +1,88 @@
+# Elgin Local Control
+
+Primeira iteração focada em diagnóstico LAN seguro e rápido. O projeto inicia em
+modo somente leitura e ainda não envia comandos de climatização.
+
+## Instalação no Windows
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[test]"
+```
+
+## Diagnóstico do aparelho
+
+O MAC pode ser omitido: a ferramenta tenta aprendê-lo via ARP.
+
+```powershell
+.\.venv\Scripts\python.exe -m elgin_control diagnose 192.168.68.52
+```
+
+Saída JSON:
+
+```powershell
+.\.venv\Scripts\python.exe -m elgin_control diagnose 192.168.68.52 --json
+```
+
+## API local
+
+```powershell
+.\.venv\Scripts\python.exe -m elgin_control serve
+```
+
+Abra `http://localhost:8000/docs`. O acesso por outro dispositivo usa o IP do
+computador, por exemplo `http://192.168.68.73:8000/docs`, se o Firewall do
+Windows permitir. Nenhuma porta é aberta automaticamente no firewall.
+
+## Testes
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Não existem testes de escrita em hardware na suíte padrão.
+
+## Descoberta AUX Cloud (somente leitura)
+
+Preencha `.env` e execute:
+
+```powershell
+.\.venv\Scripts\python.exe -m elgin_control cloud-discover
+```
+
+O comando faz login e lista famílias/dispositivos, mas não altera o aparelho.
+
+## API publicada
+
+Todos os endpoints operacionais exigem um bearer token configurado em
+`ELGIN_API_TOKEN`. O único endpoint público é `/api/health`.
+
+```text
+Authorization: Bearer <ELGIN_API_TOKEN>
+```
+
+O arquivo `render.yaml` prepara uma instância gratuita no Render. As
+credenciais AUX e o token devem ser cadastrados como secrets no painel; nunca
+devem ser enviados ao repositório.
+
+Para ler o estado operacional real:
+
+```powershell
+.\.venv\Scripts\python.exe -m elgin_control cloud-state
+```
+
+Após validar a leitura, um comando de energia exige desativar conscientemente
+`READ_ONLY` e acrescentar a confirmação explícita:
+
+```powershell
+.\.venv\Scripts\python.exe -m elgin_control cloud-power on --confirm-write
+```
+
+O comando consulta o estado antes e depois e falha se o valor efetivo não for
+confirmado pelo aparelho.
+
+Temperatura, modo e ventilação usam o mesmo mecanismo:
+
+```powershell
+.\.venv\Scripts\python.exe -m elgin_control cloud-set --temperature 23 --mode cool --fan auto --confirm-write
+```

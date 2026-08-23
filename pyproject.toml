@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "elgin-local-control"
+version = "0.1.0"
+description = "LAN-first diagnostics and control for Elgin/AUX/AC Freedom air conditioners"
+requires-python = ">=3.12"
+dependencies = [
+  "aiohttp>=3.12",
+  "broadlink==0.19.0",
+  "fastapi>=0.115",
+  "uvicorn>=0.34",
+]
+
+[project.optional-dependencies]
+test = ["httpx>=0.28", "pytest>=8"]
+
+[project.scripts]
+elgin-control = "elgin_control.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["elgin_control*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]

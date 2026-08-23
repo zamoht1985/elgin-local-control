@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: elgin-local-control
+    runtime: python
+    plan: free
+    buildCommand: pip install .
+    startCommand: uvicorn elgin_control.api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.15
+      - key: READ_ONLY
+        value: "false"
+      - key: AUX_CLOUD_REGION
+        value: usa
+      - key: AUX_CLOUD_EMAIL
+        sync: false
+      - key: AUX_CLOUD_PASSWORD
+        sync: false
+      - key: ELGIN_API_TOKEN
+        sync: false
