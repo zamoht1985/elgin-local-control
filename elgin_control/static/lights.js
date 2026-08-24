@@ -4,6 +4,7 @@ const settings = document.querySelector("#settings");
 let lights = [];
 let selected = null;
 let busy = false;
+const pendingIds = new Set();
 
 async function request(path, options = {}) {
   const response = await fetch(path, {
@@ -38,8 +39,8 @@ function render() {
   document.querySelector("#count").textContent = `${lights.length} ${lights.length === 1 ? "luz" : "luzes"}`;
   document.querySelector("#summary-title").textContent = `${on} ${on === 1 ? "luz acesa" : "luzes acesas"}`;
   document.querySelector("#summary-detail").textContent = `${available.length} de ${lights.length} disponíveis`;
-  document.querySelector("#all-on").disabled = busy || !available.some((item) => !item.state.power);
-  document.querySelector("#all-off").disabled = busy || !available.some((item) => item.state.power);
+  document.querySelector("#all-on").disabled = busy || pendingIds.size > 0 || !available.some((item) => !item.state.power);
+  document.querySelector("#all-off").disabled = busy || pendingIds.size > 0 || !available.some((item) => item.state.power);
   if (!lights.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
@@ -56,6 +57,7 @@ function render() {
     const toggle = document.createElement("button");
     const more = document.createElement("button");
     const isOn = Boolean(item.state?.power);
+    const isPending = pendingIds.has(item.device.endpoint_id);
     row.className = `light-row${isOn ? " on" : ""}`;
     icon.className = "light-icon";
     icon.textContent = "◉";
@@ -63,10 +65,12 @@ function render() {
     name.className = "light-name";
     name.textContent = item.device.name;
     state.className = "light-state";
-    state.textContent = item.state ? (isOn ? "Acesa" : "Apagada") : "Indisponível";
+    state.textContent = isPending
+      ? "Atualizando…"
+      : (item.state ? (isOn ? "Acesa" : "Apagada") : "Indisponível");
     toggle.className = `switch${isOn ? " on" : ""}`;
     toggle.type = "button";
-    toggle.disabled = busy || !item.state;
+    toggle.disabled = busy || isPending || !item.state;
     toggle.setAttribute("role", "switch");
     toggle.setAttribute("aria-checked", String(isOn));
     toggle.setAttribute("aria-label", `${isOn ? "Apagar" : "Acender"} ${item.device.name}`);
@@ -74,7 +78,7 @@ function render() {
     more.className = "more";
     more.type = "button";
     more.textContent = "⋮";
-    more.disabled = busy;
+    more.disabled = busy || isPending;
     more.setAttribute("aria-label", `Mais configurações de ${item.device.name}`);
     more.addEventListener("click", () => openSettings(item));
     copy.append(name, state);
@@ -99,19 +103,23 @@ async function refresh(silent = false) {
 }
 
 async function setPower(item, value) {
-  setBusy(true);
+  const deviceId = item.device.endpoint_id;
+  if (pendingIds.has(deviceId)) return;
+  pendingIds.add(deviceId);
+  render();
   show(value ? `Acendendo ${item.device.name}…` : `Apagando ${item.device.name}…`);
   try {
-    await request("/api/cloud/power", {
+    const result = await request("/api/cloud/power", {
       method: "POST",
-      body: JSON.stringify({ device_id: item.device.endpoint_id, value }),
+      body: JSON.stringify({ device_id: deviceId, value }),
     });
-    setBusy(false);
-    await refresh(true);
+    item.state = result.after;
     show(`${item.device.name} ${value ? "acesa" : "apagada"}.`);
   } catch (error) {
     show(error.message, true);
-    setBusy(false);
+  } finally {
+    pendingIds.delete(deviceId);
+    render();
   }
 }
 

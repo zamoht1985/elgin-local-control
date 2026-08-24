@@ -48,6 +48,8 @@ def test_lights_page_and_script_are_served() -> None:
     assert script.status_code == 200
     assert 'item.device.category === "light"' in script.text
     assert 'role", "switch"' in script.text
+    assert "const pendingIds = new Set()" in script.text
+    assert "pendingIds.has(item.device.endpoint_id)" in script.text
 
 
 def test_health_reports_boolean_read_only_mode() -> None:
