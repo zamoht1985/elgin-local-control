@@ -8,6 +8,7 @@ def test_control_panel_is_served() -> None:
     response = TestClient(app).get("/")
     assert response.status_code == 200
     assert "Controle da Casa" in response.text
+    assert '<circle cx="9" cy="14" r="1.35"' in response.text
     assert 'id="gauge"' in response.text
     assert 'id="device-list"' in response.text
     assert 'class="panel hero device-detail" hidden' in response.text
