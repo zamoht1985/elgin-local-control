@@ -19,6 +19,8 @@
   com o mesmo MAC observado na LAN.
 - A consulta cloud de estado foi aceita: aparelho desligado, alvo 22 °C e valor
   bruto de modo `0`; para o produto AC `c062`, esse valor corresponde a frio.
+- O primeiro comando cloud de energia foi executado e o aparelho confirmou o
+  novo estado na releitura posterior.
 - Um segundo módulo do mesmo fabricante foi localizado em `192.168.68.51`, MAC
   `e8:70:72:83:ea:66`; ele não responde ao protocolo LAN clássico e não aparece
   como dispositivo próprio ou compartilhado na conta cloud configurada.
@@ -27,6 +29,10 @@
 - Existe caso independente confirmado de controle UART bidirecional com ESP32 e
   `esphome_aux_ac_component` em equipamento fornecido com o mesmo modelo de
   dongle.
+- O protocolo AUX no barramento interno possui campos de timer, mas a própria
+  documentação comunitária ainda marca partes do comportamento como pendentes de
+  validação. A API cloud conhecida não expõe esses campos com equivalência
+  confirmada.
 
 ## Inferido
 
@@ -41,7 +47,7 @@
 - Suporte a leitura ou escrita local.
 - Formato de consulta de estado aceito pelo firmware.
 - Qual endereço de e-mail está associado à conta legada `8153`.
-- Confirmação de um primeiro comando real de escrita pela AUX Cloud.
+- Endpoint cloud nativo usado pelo temporizador do aplicativo Elgin Air.
 
 ## Fontes
 
@@ -49,3 +55,9 @@
   https://github.com/mjg59/python-broadlink
 - Documentação do formato clássico:
   https://github.com/mjg59/python-broadlink/blob/master/protocol.md
+- Cliente AUX Cloud para Home Assistant e lista de parâmetros conhecidos:
+  https://github.com/maeek/ha-aux-cloud
+- Protocolo interno AUX, incluindo campos de timer ainda experimentais:
+  https://github.com/GrKoR/AUX_HVAC_Protocol
+- Manual Elgin Wi-Fi com o fluxo de temporizador no aplicativo oficial:
+  https://d2u2qhufg0q9tn.cloudfront.net/assets/arquivos/manual_1d4b2ffe-30ba-4462-ae9d-c8cb5eeddb69_Manual_WIFI__0046_REV06.pdf

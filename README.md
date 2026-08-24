@@ -1,7 +1,8 @@
 # Elgin Local Control
 
-Primeira iteração focada em diagnóstico LAN seguro e rápido. O projeto inicia em
-modo somente leitura e ainda não envia comandos de climatização.
+Controle responsivo para aparelhos Elgin/AUX, com descoberta de múltiplos
+dispositivos, comandos cloud confirmados, timers e histórico. O projeto continua
+com uma trilha de diagnóstico LAN para viabilizar controle totalmente offline.
 
 ## Instalação no Windows
 
@@ -74,6 +75,18 @@ Para ler o estado operacional real:
 A interface web lista todos os dispositivos próprios e compartilhados da conta,
 com nome, energia e temperatura configurada. Cada comando inclui o `endpoint_id`
 do cartão selecionado, evitando ambiguidade quando houver mais de um aparelho.
+
+Depois de selecionar um aparelho, a interface permite:
+
+- ligar/desligar e ajustar temperatura, modo e ventilação;
+- alternar display, sono, econômico, ionizador e antimofo;
+- criar/cancelar timers de energia de 1 minuto a 24 horas;
+- consultar o histórico de comandos e mudanças observadas nas leituras.
+
+Timers e histórico usam SQLite em `ELGIN_DATA_PATH` (padrão
+`data/elgin-control.db`). Isso é persistente no notebook-servidor. No Render
+gratuito, o disco é efêmero e o serviço pode adormecer, portanto os timers devem
+ser considerados apenas experimentais até a migração para o servidor local.
 
 Após validar a leitura, um comando de energia exige desativar conscientemente
 `READ_ONLY` e acrescentar a confirmação explícita:

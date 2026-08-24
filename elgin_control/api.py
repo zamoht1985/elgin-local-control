@@ -4,6 +4,8 @@ import asyncio
 import hmac
 import time
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from importlib import resources
 from typing import Annotated, Literal
@@ -16,9 +18,29 @@ from pydantic import BaseModel, Field, model_validator
 from . import __version__
 from .config import Settings
 from .diagnostics import diagnose
+from .history import ActivityStore
 
 settings = Settings.from_env()
-app = FastAPI(title="Elgin Local Control", version=__version__)
+activity_store = ActivityStore(settings.data_path)
+timer_tasks: dict[str, asyncio.Task[None]] = {}
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    for timer in activity_store.list_timers(pending_only=True):
+        if timer["status"] == "running":
+            activity_store.update_timer(timer["id"], "pending")
+            timer["status"] = "pending"
+        _arm_timer(timer)
+    yield
+    tasks = list(timer_tasks.values())
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+app = FastAPI(title="Elgin Local Control", version=__version__, lifespan=lifespan)
 bearer = HTTPBearer(auto_error=False)
 SESSION_COOKIE = "elgin_session"
 SESSION_SECONDS = 60 * 60 * 24 * 30
@@ -103,11 +125,90 @@ class ClimateRequest(BaseModel):
         return self
 
 
+class FeatureRequest(BaseModel):
+    device_id: Annotated[str, Field(min_length=1, max_length=128)]
+    feature: Literal["display", "sleep", "eco", "ionizer", "mildew"]
+    value: bool
+
+
+class TimerRequest(BaseModel):
+    device_id: Annotated[str, Field(min_length=1, max_length=128)]
+    device_name: Annotated[str, Field(min_length=1, max_length=128)]
+    action: bool
+    delay_minutes: Annotated[int, Field(ge=1, le=1440)]
+
+
+async def _execute_timer(timer_id: str) -> None:
+    timer = activity_store.get_timer(timer_id)
+    if not timer or timer["status"] != "pending":
+        return
+    execute_at = datetime.fromisoformat(timer["execute_at"])
+    delay = max(0.0, (execute_at - datetime.now(timezone.utc)).total_seconds())
+    try:
+        await asyncio.sleep(delay)
+        timer = activity_store.get_timer(timer_id)
+        if not timer or timer["status"] != "pending":
+            return
+        activity_store.update_timer(timer_id, "running")
+        if settings.read_only:
+            raise RuntimeError("server is in read-only mode")
+        username, password = require_cloud_credentials()
+        from .cloud import AuxCloudClient
+
+        async with write_lock:
+            result = await AuxCloudClient(settings.cloud_region).set_power_confirmed(
+                username,
+                password,
+                timer["action"],
+                endpoint_id=timer["device_id"],
+            )
+        if not result["confirmed"]:
+            raise RuntimeError("device did not confirm requested state")
+        activity_store.update_timer(timer_id, "completed")
+        activity_store.record_event(
+            timer["device_id"],
+            result["device"]["name"],
+            "timer",
+            "Timer ligou o aparelho" if timer["action"] else "Timer desligou o aparelho",
+            {"timer_id": timer_id, "action": timer["action"]},
+        )
+    except asyncio.CancelledError:
+        current = activity_store.get_timer(timer_id)
+        if current and current["status"] == "running":
+            activity_store.update_timer(timer_id, "pending")
+        raise
+    except Exception as exc:
+        activity_store.update_timer(timer_id, "failed", str(exc))
+        activity_store.record_event(
+            timer["device_id"],
+            timer["device_name"],
+            "timer_error",
+            "Falha ao executar timer",
+            {"timer_id": timer_id, "error": str(exc)},
+        )
+    finally:
+        timer_tasks.pop(timer_id, None)
+
+
+def _arm_timer(timer: dict[str, object]) -> None:
+    timer_id = str(timer["id"])
+    if timer_id not in timer_tasks or timer_tasks[timer_id].done():
+        timer_tasks[timer_id] = asyncio.create_task(_execute_timer(timer_id))
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 async def control_panel() -> str:
     return resources.files("elgin_control").joinpath("static/index.html").read_text(
         encoding="utf-8"
     )
+
+
+@app.get("/assets/app.js", include_in_schema=False)
+async def dashboard_script() -> Response:
+    content = resources.files("elgin_control").joinpath("static/app.js").read_text(
+        encoding="utf-8"
+    )
+    return Response(content=content, media_type="text/javascript")
 
 
 @app.get("/api/health")
@@ -188,9 +289,17 @@ async def cloud_state() -> dict[str, object]:
 
     username, password = require_cloud_credentials()
     try:
-        return await AuxCloudClient(settings.cloud_region).read_all_states(
+        result = await AuxCloudClient(settings.cloud_region).read_all_states(
             username, password
         )
+        for item in result["devices"]:
+            if item.get("state"):
+                activity_store.observe_state(
+                    item["device"]["endpoint_id"],
+                    item["device"]["name"],
+                    item["state"],
+                )
+        return result
     except AuxCloudError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -211,6 +320,13 @@ async def cloud_power(request: PowerRequest) -> dict[str, object]:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not result["confirmed"]:
         raise HTTPException(status_code=504, detail="device did not confirm requested state")
+    activity_store.record_event(
+        request.device_id,
+        result["device"]["name"],
+        "command",
+        "Aparelho ligado" if request.value else "Aparelho desligado",
+        {"power": request.value},
+    )
     return result
 
 
@@ -239,4 +355,104 @@ async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
         raise HTTPException(
             status_code=504, detail="device did not confirm requested climate state"
         )
+    changes = request.model_dump(exclude={"device_id"}, exclude_none=True)
+    activity_store.record_event(
+        request.device_id,
+        result["device"]["name"],
+        "command",
+        "Ajustes de clima aplicados",
+        changes,
+    )
     return result
+
+
+@app.post("/api/cloud/feature", dependencies=[Depends(require_api_token)])
+async def cloud_feature(request: FeatureRequest) -> dict[str, object]:
+    if settings.read_only:
+        raise HTTPException(status_code=403, detail="server is in read-only mode")
+    from .cloud import AuxCloudClient, AuxCloudError
+
+    username, password = require_cloud_credentials()
+    try:
+        async with write_lock:
+            result = await AuxCloudClient(settings.cloud_region).set_feature_confirmed(
+                username,
+                password,
+                endpoint_id=request.device_id,
+                feature=request.feature,
+                value=request.value,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except AuxCloudError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if not result["confirmed"]:
+        raise HTTPException(status_code=504, detail="device did not confirm requested feature")
+    activity_store.record_event(
+        request.device_id,
+        result["device"]["name"],
+        "command",
+        f"{request.feature} {'ativado' if request.value else 'desativado'}",
+        {"feature": request.feature, "value": request.value},
+    )
+    return result
+
+
+@app.get("/api/history", dependencies=[Depends(require_api_token)])
+async def activity_history(
+    device_id: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, object]:
+    return {"events": activity_store.list_events(device_id, limit)}
+
+
+@app.get("/api/timers", dependencies=[Depends(require_api_token)])
+async def list_timers(device_id: str | None = Query(default=None)) -> dict[str, object]:
+    return {
+        "timers": activity_store.list_timers(device_id),
+        "reliability": "requires_continuously_running_server",
+    }
+
+
+@app.post("/api/timers", dependencies=[Depends(require_api_token)])
+async def create_timer(request: TimerRequest) -> dict[str, object]:
+    if settings.read_only:
+        raise HTTPException(status_code=403, detail="server is in read-only mode")
+    execute_at = datetime.now(timezone.utc) + timedelta(minutes=request.delay_minutes)
+    timer = activity_store.create_timer(
+        request.device_id, request.device_name, request.action, execute_at
+    )
+    activity_store.record_event(
+        request.device_id,
+        request.device_name,
+        "timer",
+        f"Timer criado para {'ligar' if request.action else 'desligar'}",
+        {
+            "timer_id": timer["id"],
+            "execute_at": timer["execute_at"],
+            "action": request.action,
+        },
+    )
+    _arm_timer(timer)
+    return {"timer": timer, "reliability": "requires_continuously_running_server"}
+
+
+@app.delete("/api/timers/{timer_id}", dependencies=[Depends(require_api_token)])
+async def cancel_timer(timer_id: str) -> dict[str, object]:
+    timer = activity_store.get_timer(timer_id)
+    if not timer:
+        raise HTTPException(status_code=404, detail="timer not found")
+    if timer["status"] not in {"pending", "running"}:
+        raise HTTPException(status_code=409, detail="timer is no longer active")
+    task = timer_tasks.pop(timer_id, None)
+    if task:
+        task.cancel()
+    activity_store.update_timer(timer_id, "cancelled")
+    activity_store.record_event(
+        timer["device_id"],
+        timer["device_name"],
+        "timer",
+        "Timer cancelado",
+        {"timer_id": timer_id},
+    )
+    return {"cancelled": True, "timer_id": timer_id}

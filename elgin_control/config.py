@@ -39,6 +39,7 @@ class Settings:
     cloud_password: str | None = None
     api_token: str | None = None
     family_password: str | None = None
+    data_path: Path = Path("data/elgin-control.db")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -53,4 +54,5 @@ class Settings:
             cloud_password=os.getenv("AUX_CLOUD_PASSWORD") or None,
             api_token=os.getenv("ELGIN_API_TOKEN") or None,
             family_password=os.getenv("ELGIN_FAMILY_PASSWORD") or None,
+            data_path=Path(os.getenv("ELGIN_DATA_PATH", "data/elgin-control.db")),
         )

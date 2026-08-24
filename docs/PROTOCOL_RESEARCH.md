@@ -12,7 +12,10 @@
 | Serviços TCP | Connect em 80, 443, 8080, 8888, 6666 e 6668 | Nenhuma porta aberta | Sem API TCP local evidente | Testar conta AUX Cloud |
 | AUX Cloud EUA | Login criptografado com usuário legado `8153` | Status `-1005`, dados inválidos | API alcançável; identificador numérico não foi aceito | Associar e usar e-mail no AC Freedom |
 | AUX Cloud EUA | Login com e-mail associado | Login aceito; `Ar Suite Master` encontrado | Conta, região e dispositivo confirmados | Consultar estado |
-| Estado cloud | `DNA.KeyValueControl`, ação `get` | Desligado, 22 °C, frio | Leitura cloud funcional e reproduzível | Primeiro comando de energia confirmado |
+| Estado cloud | `DNA.KeyValueControl`, ação `get` | Desligado, 22 °C, frio | Leitura cloud funcional e reproduzível | Mapear funções adicionais |
+| Energia cloud | `DNA.KeyValueControl`, ação `set`, parâmetro `pwr` | Aparelho ligou e confirmou estado na releitura | Escrita cloud funcional com proteção por seleção de dispositivo | Manter confirmação pós-comando |
 | Segundo módulo | ICMP/ARP em `192.168.68.51` | Online, MAC `e8:70:72:83:ea:66` | Mesmo fabricante/família do primeiro | Verificar vínculo cloud |
 | Segundo módulo LAN | Discovery/AUTH nas portas 80, 15001 e 2415 | Mesmo padrão de timeout/rejeição | LAN clássica indisponível | Associar ou compartilhar via cloud |
 | Segundo módulo cloud | Dispositivos próprios e `shareFromOther` | Não listado | Conta atual não possui sessão autorizada para ele | Associar/compartilhar no app |
+| Funções auxiliares cloud | Parâmetros `scrdisp`, `ac_slp`, `ecomode`, `ac_health`, `mldprf` | Presentes no estado AUX e usados por integrações independentes | Display, sono, eco, ionizador e antimofo podem usar escrita com releitura de confirmação | Validar cada função no modelo Elgin |
+| Timer cloud | Busca em clientes AUX Cloud abertos | Nenhum parâmetro/endpoint confiável encontrado | Não enviar comandos cloud desconhecidos; agendar no servidor por enquanto | Capturar tráfego do timer oficial ou usar protocolo local documentado |

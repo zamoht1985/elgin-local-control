@@ -53,6 +53,13 @@ AC_STATE_PARAMS = [
 ]
 AC_MODE_VALUES = {"cool": 0, "heat": 1, "dry": 2, "fan": 3, "auto": 4}
 AC_FAN_VALUES = {"auto": 0, "low": 1, "medium": 2, "high": 3, "turbo": 4, "mute": 5}
+AC_FEATURE_PARAMS = {
+    "display": "scrdisp",
+    "sleep": "ac_slp",
+    "eco": "ecomode",
+    "ionizer": "ac_health",
+    "mildew": "mldprf",
+}
 
 
 class AuxCloudError(RuntimeError):
@@ -358,10 +365,15 @@ class AuxCloudClient:
             "room_temperature": room_temperature,
             "mode": mode_names.get(raw_mode, raw_mode),
             "fan_mode": fan_names.get(raw_fan, raw_fan),
-            "display": bool(params.get("scrdisp", params.get("ac_mark", 0))),
+            "display": bool(params.get("scrdisp", 0)),
             "sleep": bool(params.get("ac_slp", 0)),
             "turbo": bool(params.get("ac_astheat", 0)),
             "eco": bool(params.get("ecomode", 0)),
+            "ionizer": bool(params.get("ac_health", 0)),
+            "self_clean": bool(params.get("ac_clean", 0)),
+            "mildew": bool(params.get("mldprf", 0)),
+            "vertical_swing": params.get("ac_vdir"),
+            "horizontal_swing": params.get("ac_hdir"),
             "raw_state": params,
             "source": "aux_cloud",
         }
@@ -487,6 +499,37 @@ class AuxCloudClient:
             "before": before,
             "after": after,
             "confirmed": all(checks),
+        }
+
+    async def set_feature_confirmed(
+        self,
+        username: str,
+        password: str,
+        *,
+        endpoint_id: str,
+        feature: str,
+        value: bool,
+    ) -> dict[str, Any]:
+        """Set one documented boolean AUX feature and verify a fresh state read."""
+        if feature not in AC_FEATURE_PARAMS:
+            raise ValueError(f"unsupported feature: {feature}")
+        await self.login(username, password)
+        device = self._select_device(await self._list_account_devices(), endpoint_id)
+        before = self.normalize_ac_state(await self.get_device_params(device))
+        await self.set_device_params(
+            device, {AC_FEATURE_PARAMS[feature]: 1 if value else 0}
+        )
+        import asyncio
+
+        await asyncio.sleep(1.5)
+        after = self.normalize_ac_state(await self.get_device_params(device))
+        return {
+            "device": device.public_dict(),
+            "feature": feature,
+            "requested_value": value,
+            "before": before,
+            "after": after,
+            "confirmed": after[feature] is value,
         }
 
     async def discover(self, username: str, password: str) -> dict[str, Any]:

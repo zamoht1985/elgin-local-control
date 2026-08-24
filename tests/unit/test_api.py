@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from elgin_control.api import app, settings
+from elgin_control.history import ActivityStore
 
 
 def test_control_panel_is_served() -> None:
@@ -11,7 +12,16 @@ def test_control_panel_is_served() -> None:
     assert 'id="device-list"' in response.text
     assert 'class="panel hero device-detail" hidden' in response.text
     assert "Ajustes de clima" in response.text
+    assert 'id="create-timer"' in response.text
+    assert 'id="history-list"' in response.text
     assert "@media(max-width:520px)" in response.text
+
+
+def test_dashboard_script_is_served() -> None:
+    response = TestClient(app).get("/assets/app.js")
+    assert response.status_code == 200
+    assert "async function createTimer" in response.text
+    assert response.headers["content-type"].startswith("text/javascript")
 
 
 def test_health_reports_boolean_read_only_mode() -> None:
@@ -86,3 +96,43 @@ def test_power_endpoint_requires_device_id(monkeypatch) -> None:
         json={"value": True},
     )
     assert response.status_code == 422
+
+
+def test_feature_endpoint_rejects_unknown_feature(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    response = TestClient(app).post(
+        "/api/cloud/feature",
+        headers={"Authorization": "Bearer test-secret"},
+        json={"device_id": "device-1", "feature": "unknown", "value": True},
+    )
+    assert response.status_code == 422
+
+
+def test_timer_can_be_created_listed_and_cancelled(monkeypatch, tmp_path) -> None:
+    import elgin_control.api as api_module
+
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "read_only", False)
+    monkeypatch.setattr(api_module, "activity_store", ActivityStore(tmp_path / "events.db"))
+    headers = {"Authorization": "Bearer test-secret"}
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/timers",
+            headers=headers,
+            json={
+                "device_id": "device-1",
+                "device_name": "Quarto",
+                "action": False,
+                "delay_minutes": 60,
+            },
+        )
+        assert created.status_code == 200
+        timer_id = created.json()["timer"]["id"]
+
+        listed = client.get("/api/timers?device_id=device-1", headers=headers)
+        assert listed.json()["timers"][0]["status"] == "pending"
+
+        cancelled = client.delete(f"/api/timers/{timer_id}", headers=headers)
+        assert cancelled.status_code == 200
+        assert cancelled.json()["cancelled"] is True

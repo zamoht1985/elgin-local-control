@@ -30,6 +30,24 @@ def test_normalize_known_ac_state() -> None:
     assert state["fan_mode"] == "low"
 
 
+def test_normalize_supported_feature_state() -> None:
+    state = AuxCloudClient.normalize_ac_state(
+        {
+            "scrdisp": 1,
+            "ac_slp": 1,
+            "ecomode": 0,
+            "ac_health": 1,
+            "mldprf": 1,
+        }
+    )
+
+    assert state["display"] is True
+    assert state["sleep"] is True
+    assert state["eco"] is False
+    assert state["ionizer"] is True
+    assert state["mildew"] is True
+
+
 def test_select_device_uses_requested_endpoint() -> None:
     first = CloudDevice("device-1", "Quarto", None, None, {})
     second = CloudDevice("device-2", "Suíte", None, None, {})
