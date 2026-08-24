@@ -7,7 +7,7 @@ from elgin_control.history import ActivityStore
 def test_control_panel_is_served() -> None:
     response = TestClient(app).get("/")
     assert response.status_code == 200
-    assert "Elgin Local Control" in response.text
+    assert "Controle da Casa" in response.text
     assert 'id="gauge"' in response.text
     assert 'id="device-list"' in response.text
     assert 'class="panel hero device-detail" hidden' in response.text
@@ -36,6 +36,20 @@ def test_dashboard_script_is_served() -> None:
     assert 'state.power ? "Ligado" : "Desligado"' in response.text
 
 
+def test_lights_page_and_script_are_served() -> None:
+    client = TestClient(app)
+    page = client.get("/lights")
+    script = client.get("/assets/lights.js")
+
+    assert page.status_code == 200
+    assert "Luzes · Controle da Casa" in page.text
+    assert 'id="all-off"' in page.text
+    assert 'id="settings"' in page.text
+    assert script.status_code == 200
+    assert 'item.device.category === "light"' in script.text
+    assert 'role", "switch"' in script.text
+
+
 def test_health_reports_boolean_read_only_mode() -> None:
     response = TestClient(app).get("/api/health")
     assert response.status_code == 200
@@ -54,6 +68,56 @@ def test_cloud_endpoint_rejects_wrong_token(monkeypatch) -> None:
         "/api/cloud/state", headers={"Authorization": "Bearer wrong"}
     )
     assert response.status_code == 401
+
+
+def test_cloud_state_includes_smartthings_lights(monkeypatch, tmp_path) -> None:
+    import elgin_control.api as api_module
+    from elgin_control.smartthings import SmartThingsClient
+
+    async def fake_states(self):
+        return {
+            "login": "ok",
+            "devices": [{
+                "device": {
+                    "endpoint_id": "smartthings:light-1",
+                    "name": "Sala",
+                    "provider": "smartthings",
+                    "category": "light",
+                },
+                "state": {"power": True, "source": "smartthings", "category": "light"},
+            }],
+        }
+
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "smartthings_token", "smartthings-secret")
+    monkeypatch.setattr(settings, "cloud_username", None)
+    monkeypatch.setattr(settings, "cloud_password", None)
+    monkeypatch.setattr(api_module, "activity_store", ActivityStore(tmp_path / "events.db"))
+    monkeypatch.setattr(SmartThingsClient, "read_all_states", fake_states)
+
+    response = TestClient(app).get(
+        "/api/cloud/state", headers={"Authorization": "Bearer test-secret"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["devices"][0]["device"]["category"] == "light"
+
+
+def test_device_alias_can_be_saved(monkeypatch, tmp_path) -> None:
+    import elgin_control.api as api_module
+
+    store = ActivityStore(tmp_path / "events.db")
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(api_module, "activity_store", store)
+
+    response = TestClient(app).put(
+        "/api/devices/smartthings%3Alight-1/preferences",
+        headers={"Authorization": "Bearer test-secret"},
+        json={"alias": "  Luz da sala  "},
+    )
+
+    assert response.status_code == 200
+    assert store.list_device_aliases()["smartthings:light-1"] == "Luz da sala"
 
 
 def test_family_login_creates_secure_session(monkeypatch) -> None:

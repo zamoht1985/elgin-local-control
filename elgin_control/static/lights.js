@@ -1,0 +1,259 @@
+const list = document.querySelector("#light-list");
+const message = document.querySelector("#message");
+const settings = document.querySelector("#settings");
+let lights = [];
+let selected = null;
+let busy = false;
+
+async function request(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    window.location.href = "/";
+    throw new Error("Sua sessão expirou.");
+  }
+  if (!response.ok) throw new Error(body.detail || `Erro HTTP ${response.status}`);
+  return body;
+}
+
+function show(text, error = false) {
+  message.textContent = text;
+  message.style.color = error ? "#ff93a2" : "#f8cf7a";
+}
+
+function setBusy(value) {
+  busy = value;
+  document.querySelectorAll("button").forEach((button) => { button.disabled = value; });
+  if (!value) render();
+}
+
+function render() {
+  list.replaceChildren();
+  const available = lights.filter((item) => item.state);
+  const on = available.filter((item) => item.state.power).length;
+  document.querySelector("#count").textContent = `${lights.length} ${lights.length === 1 ? "luz" : "luzes"}`;
+  document.querySelector("#summary-title").textContent = `${on} ${on === 1 ? "luz acesa" : "luzes acesas"}`;
+  document.querySelector("#summary-detail").textContent = `${available.length} de ${lights.length} disponíveis`;
+  document.querySelector("#all-on").disabled = busy || !available.some((item) => !item.state.power);
+  document.querySelector("#all-off").disabled = busy || !available.some((item) => item.state.power);
+  if (!lights.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "Nenhuma luz foi encontrada no SmartThings. Verifique a vinculação com a eWeLink.";
+    list.append(empty);
+    return;
+  }
+  for (const item of lights) {
+    const row = document.createElement("article");
+    const icon = document.createElement("span");
+    const copy = document.createElement("div");
+    const name = document.createElement("strong");
+    const state = document.createElement("span");
+    const toggle = document.createElement("button");
+    const more = document.createElement("button");
+    const isOn = Boolean(item.state?.power);
+    row.className = `light-row${isOn ? " on" : ""}`;
+    icon.className = "light-icon";
+    icon.textContent = "◉";
+    copy.className = "light-copy";
+    name.className = "light-name";
+    name.textContent = item.device.name;
+    state.className = "light-state";
+    state.textContent = item.state ? (isOn ? "Acesa" : "Apagada") : "Indisponível";
+    toggle.className = `switch${isOn ? " on" : ""}`;
+    toggle.type = "button";
+    toggle.disabled = busy || !item.state;
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(isOn));
+    toggle.setAttribute("aria-label", `${isOn ? "Apagar" : "Acender"} ${item.device.name}`);
+    toggle.addEventListener("click", () => setPower(item, !isOn));
+    more.className = "more";
+    more.type = "button";
+    more.textContent = "⋮";
+    more.disabled = busy;
+    more.setAttribute("aria-label", `Mais configurações de ${item.device.name}`);
+    more.addEventListener("click", () => openSettings(item));
+    copy.append(name, state);
+    row.append(icon, copy, toggle, more);
+    list.append(row);
+  }
+}
+
+async function refresh(silent = false) {
+  if (busy) return;
+  setBusy(true);
+  if (!silent) show("Atualizando luzes…");
+  try {
+    const body = await request("/api/cloud/state");
+    lights = (body.devices || []).filter((item) => item.device.category === "light");
+    if (!silent) show("Luzes atualizadas.");
+  } catch (error) {
+    show(error.message, true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function setPower(item, value) {
+  setBusy(true);
+  show(value ? `Acendendo ${item.device.name}…` : `Apagando ${item.device.name}…`);
+  try {
+    await request("/api/cloud/power", {
+      method: "POST",
+      body: JSON.stringify({ device_id: item.device.endpoint_id, value }),
+    });
+    setBusy(false);
+    await refresh(true);
+    show(`${item.device.name} ${value ? "acesa" : "apagada"}.`);
+  } catch (error) {
+    show(error.message, true);
+    setBusy(false);
+  }
+}
+
+async function setAll(value) {
+  const pending = lights.filter((item) => item.state && item.state.power !== value);
+  if (!pending.length) return;
+  if (!window.confirm(`${value ? "Acender" : "Apagar"} ${pending.length} ${pending.length === 1 ? "luz" : "luzes"}?`)) return;
+  setBusy(true);
+  show(value ? "Acendendo as luzes…" : "Apagando as luzes…");
+  try {
+    for (const item of pending) {
+      await request("/api/cloud/power", {
+        method: "POST",
+        body: JSON.stringify({ device_id: item.device.endpoint_id, value }),
+      });
+    }
+    setBusy(false);
+    await refresh(true);
+    show(value ? "Luzes acesas." : "Luzes apagadas.");
+  } catch (error) {
+    show(`Comando parcial: ${error.message}`, true);
+    setBusy(false);
+    await refresh(true);
+  }
+}
+
+function formatDate(value) {
+  return new Date(value).toLocaleString("pt-BR", { day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit" });
+}
+
+async function openSettings(item) {
+  selected = item;
+  document.querySelector("#settings-title").textContent = item.device.name;
+  document.querySelector("#settings-status").textContent = `${item.state ? (item.state.power ? "Acesa" : "Apagada") : "Indisponível"} · SmartThings`;
+  document.querySelector("#alias").value = item.device.name;
+  settings.hidden = false;
+  document.body.style.overflow = "hidden";
+  await loadDetails();
+}
+
+function closeSettings() {
+  settings.hidden = true;
+  document.body.style.overflow = "";
+  selected = null;
+}
+
+async function loadDetails() {
+  if (!selected) return;
+  const id = encodeURIComponent(selected.device.endpoint_id);
+  try {
+    const [timers, history] = await Promise.all([
+      request(`/api/timers?device_id=${id}`),
+      request(`/api/history?device_id=${id}&limit=10`),
+    ]);
+    renderTimers(timers.timers || []);
+    renderHistory(history.events || []);
+  } catch (error) {
+    show(error.message, true);
+  }
+}
+
+function renderTimers(timers) {
+  const target = document.querySelector("#timer-list");
+  target.replaceChildren();
+  const active = timers.filter((timer) => ["pending", "running"].includes(timer.status));
+  for (const timer of active) {
+    const row = document.createElement("div");
+    row.className = "mini-item";
+    const text = document.createElement("span");
+    const cancel = document.createElement("button");
+    text.textContent = `${timer.action ? "Acender" : "Apagar"} · ${formatDate(timer.execute_at)}`;
+    cancel.textContent = "Cancelar";
+    cancel.addEventListener("click", () => cancelTimer(timer.id));
+    row.append(text, cancel);
+    target.append(row);
+  }
+  if (!active.length) target.innerHTML = '<div class="mini-item"><small>Nenhum timer ativo.</small></div>';
+}
+
+function renderHistory(events) {
+  const target = document.querySelector("#history-list");
+  target.replaceChildren();
+  for (const event of events) {
+    const row = document.createElement("div");
+    row.className = "mini-item";
+    const text = document.createElement("span");
+    const when = document.createElement("small");
+    text.textContent = event.summary;
+    when.textContent = formatDate(event.created_at);
+    row.append(text, when);
+    target.append(row);
+  }
+  if (!events.length) target.innerHTML = '<div class="mini-item"><small>Sem atividade registrada.</small></div>';
+}
+
+async function saveAlias() {
+  if (!selected) return;
+  const alias = document.querySelector("#alias").value.trim();
+  if (!alias) return show("Informe um nome para a luz.", true);
+  try {
+    await request(`/api/devices/${encodeURIComponent(selected.device.endpoint_id)}/preferences`, {
+      method: "PUT", body: JSON.stringify({ alias }),
+    });
+    closeSettings();
+    await refresh(true);
+    show("Nome atualizado.");
+  } catch (error) { show(error.message, true); }
+}
+
+async function createTimer() {
+  if (!selected) return;
+  const delay = Number(document.querySelector("#timer-delay").value);
+  const action = document.querySelector("#timer-action").value === "on";
+  if (!Number.isInteger(delay) || delay < 1 || delay > 1440) return show("Use de 1 a 1440 minutos.", true);
+  try {
+    await request("/api/timers", {
+      method:"POST",
+      body:JSON.stringify({ device_id:selected.device.endpoint_id, device_name:selected.device.name, action, delay_minutes:delay }),
+    });
+    await loadDetails();
+    show("Timer criado.");
+  } catch (error) { show(error.message, true); }
+}
+
+async function cancelTimer(timerId) {
+  try {
+    await request(`/api/timers/${encodeURIComponent(timerId)}`, { method:"DELETE" });
+    await loadDetails();
+    show("Timer cancelado.");
+  } catch (error) { show(error.message, true); }
+}
+
+document.querySelector("#refresh").addEventListener("click", () => refresh());
+document.querySelector("#all-on").addEventListener("click", () => setAll(true));
+document.querySelector("#all-off").addEventListener("click", () => setAll(false));
+document.querySelector("#close-settings").addEventListener("click", closeSettings);
+document.querySelector("#save-alias").addEventListener("click", saveAlias);
+document.querySelector("#create-timer").addEventListener("click", createTimer);
+settings.addEventListener("click", (event) => { if (event.target === settings) closeSettings(); });
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !settings.hidden) closeSettings(); });
+
+request("/api/auth/session").then((session) => {
+  if (!session.authenticated) window.location.href = "/";
+  else refresh();
+}).catch((error) => show(error.message, true));

@@ -91,6 +91,7 @@ class CloudDevice:
             "product_id": self.product_id,
             "mac": self.mac,
             "provider": "aux_cloud",
+            "category": "air_conditioner",
         }
 
 
@@ -377,6 +378,7 @@ class AuxCloudClient:
             "horizontal_swing": params.get("ac_hdir"),
             "raw_state": params,
             "source": "aux_cloud",
+            "category": "air_conditioner",
             "supported_modes": list(AC_MODE_VALUES),
             "supported_fan_modes": list(AC_FAN_VALUES),
             "supported_features": list(AC_FEATURE_PARAMS),

@@ -138,6 +138,16 @@ class TimerRequest(BaseModel):
     delay_minutes: Annotated[int, Field(ge=1, le=1440)]
 
 
+class DevicePreferencesRequest(BaseModel):
+    alias: Annotated[str | None, Field(max_length=64)] = None
+
+    @model_validator(mode="after")
+    def normalize_alias(self) -> "DevicePreferencesRequest":
+        if self.alias is not None:
+            self.alias = self.alias.strip() or None
+        return self
+
+
 def _is_smartthings(device_id: str) -> bool:
     return device_id.startswith("smartthings:")
 
@@ -224,6 +234,21 @@ async def dashboard_script() -> Response:
     return Response(content=content, media_type="text/javascript")
 
 
+@app.get("/lights", response_class=HTMLResponse, include_in_schema=False)
+async def lights_panel() -> str:
+    return resources.files("elgin_control").joinpath("static/lights.html").read_text(
+        encoding="utf-8"
+    )
+
+
+@app.get("/assets/lights.js", include_in_schema=False)
+async def lights_script() -> Response:
+    content = resources.files("elgin_control").joinpath("static/lights.js").read_text(
+        encoding="utf-8"
+    )
+    return Response(content=content, media_type="text/javascript")
+
+
 @app.get("/api/health")
 async def health() -> dict[str, object]:
     return {"status": "ok", "version": __version__, "read_only": settings.read_only}
@@ -305,7 +330,7 @@ async def cloud_devices() -> dict[str, object]:
         from .smartthings import SmartThingsClient
 
         try:
-            samsung = await SmartThingsClient(settings.smartthings_token).list_air_conditioners()
+            samsung = await SmartThingsClient(settings.smartthings_token).list_controllable_devices()
             devices.extend(device.public_dict() for device in samsung)
         except Exception as exc:
             errors["smartthings"] = str(exc)
@@ -339,12 +364,26 @@ async def cloud_state() -> dict[str, object]:
     aux_configured = bool(settings.cloud_username and settings.cloud_password)
     if not devices and not (aux_configured or settings.smartthings_token):
         raise HTTPException(status_code=503, detail="No cloud provider is configured")
+    aliases = activity_store.list_device_aliases()
     for item in devices:
+        original_name = item["device"]["name"]
+        alias = aliases.get(item["device"]["endpoint_id"])
+        if alias:
+            item["device"]["original_name"] = original_name
+            item["device"]["name"] = alias
         if item.get("state"):
             activity_store.observe_state(
                 item["device"]["endpoint_id"], item["device"]["name"], item["state"]
             )
     return {"login": "ok", "devices": devices, "provider_errors": errors}
+
+
+@app.put("/api/devices/{device_id:path}/preferences", dependencies=[Depends(require_api_token)])
+async def update_device_preferences(
+    device_id: str, request: DevicePreferencesRequest
+) -> dict[str, object]:
+    activity_store.set_device_alias(device_id, request.alias)
+    return {"device_id": device_id, "alias": request.alias}
 
 
 @app.post("/api/cloud/power", dependencies=[Depends(require_api_token)])
@@ -360,9 +399,13 @@ async def cloud_power(request: PowerRequest) -> dict[str, object]:
         raise HTTPException(status_code=504, detail="device did not confirm requested state")
     activity_store.record_event(
         request.device_id,
-        result["device"]["name"],
+        activity_store.list_device_aliases().get(
+            request.device_id, result["device"]["name"]
+        ),
         "command",
-        "Aparelho ligado" if request.value else "Aparelho desligado",
+        ("Luz ligada" if request.value else "Luz desligada")
+        if result["device"].get("category") == "light"
+        else ("Aparelho ligado" if request.value else "Aparelho desligado"),
         {"power": request.value},
     )
     return result

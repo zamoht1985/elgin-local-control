@@ -20,3 +20,13 @@ def test_observe_state_records_only_meaningful_changes(tmp_path) -> None:
     assert len(events) == 2
     assert events[0]["summary"] == "Aparelho ligado"
     assert events[1]["summary"] == "Estado inicial registrado"
+
+
+def test_device_alias_is_persisted(tmp_path) -> None:
+    store = ActivityStore(tmp_path / "activity.db")
+
+    store.set_device_alias("smartthings:light-1", "Luz da sala")
+
+    assert store.list_device_aliases() == {
+        "smartthings:light-1": "Luz da sala"
+    }

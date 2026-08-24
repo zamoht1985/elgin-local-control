@@ -65,9 +65,32 @@ class ActivityStore:
                     );
                     CREATE INDEX IF NOT EXISTS timers_status_execute
                         ON timers(status, execute_at);
+                    CREATE TABLE IF NOT EXISTS device_preferences (
+                        device_id TEXT PRIMARY KEY,
+                        alias TEXT,
+                        updated_at TEXT NOT NULL
+                    );
                     """
                 )
             self._initialized = True
+
+    def list_device_aliases(self) -> dict[str, str]:
+        self._initialize()
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT device_id, alias FROM device_preferences WHERE alias IS NOT NULL"
+            ).fetchall()
+        return {str(row["device_id"]): str(row["alias"]) for row in rows}
+
+    def set_device_alias(self, device_id: str, alias: str | None) -> None:
+        self._initialize()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """INSERT INTO device_preferences(device_id, alias, updated_at)
+                   VALUES(?,?,?) ON CONFLICT(device_id) DO UPDATE SET
+                   alias=excluded.alias, updated_at=excluded.updated_at""",
+                (device_id, alias, utc_now().isoformat()),
+            )
 
     def record_event(
         self,
@@ -144,7 +167,10 @@ class ActivityStore:
         }
         if changes:
             if "power" in changes:
-                summary = "Aparelho ligado" if tracked["power"] else "Aparelho desligado"
+                if state.get("category") == "light":
+                    summary = "Luz ligada" if tracked["power"] else "Luz desligada"
+                else:
+                    summary = "Aparelho ligado" if tracked["power"] else "Aparelho desligado"
             elif "target_temperature" in changes:
                 summary = f"Temperatura alterada para {tracked['target_temperature']} °C"
             else:

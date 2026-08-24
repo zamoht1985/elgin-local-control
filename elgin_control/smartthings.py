@@ -1,4 +1,4 @@
-"""SmartThings REST integration for Samsung air conditioners."""
+"""SmartThings REST integration for air conditioners and eWeLink switches."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ class SmartThingsDevice:
     device_id: str
     name: str
     model: str | None
+    category: str
+    capabilities: set[str]
     raw: dict[str, Any]
 
     def public_dict(self) -> dict[str, Any]:
@@ -30,6 +32,7 @@ class SmartThingsDevice:
             "product_id": self.model,
             "mac": None,
             "provider": "smartthings",
+            "category": self.category,
         }
 
 
@@ -80,7 +83,7 @@ class SmartThingsClient:
                     raise SmartThingsError("invalid SmartThings response")
                 return data
 
-    async def list_air_conditioners(self) -> list[SmartThingsDevice]:
+    async def list_controllable_devices(self) -> list[SmartThingsDevice]:
         result = await self._request("GET", "/devices")
         devices: list[SmartThingsDevice] = []
         for item in result.get("items", []):
@@ -89,19 +92,42 @@ class SmartThingsClient:
                 for component in item.get("components", [])
                 for capability in component.get("capabilities", [])
             }
-            if not capabilities.intersection(
+            is_air = bool(capabilities.intersection(
                 {"airConditionerMode", "thermostatCoolingSetpoint"}
-            ):
+            ))
+            categories = {
+                category.get("name")
+                for component in item.get("components", [])
+                for category in component.get("categories", [])
+            }
+            identity = " ".join(
+                str(item.get(key) or "")
+                for key in ("manufacturerName", "deviceManufacturerCode", "name", "type")
+            ).lower()
+            is_switch = "switch" in capabilities and (
+                bool(categories.intersection({"Light", "Switch", "Outlet"}))
+                or "ewelink" in identity
+                or "sonoff" in identity
+            )
+            if not (is_air or is_switch):
                 continue
             devices.append(
                 SmartThingsDevice(
                     device_id=str(item["deviceId"]),
-                    name=str(item.get("label") or item.get("name") or "Samsung AC"),
+                    name=str(item.get("label") or item.get("name") or "SmartThings device"),
                     model=item.get("deviceManufacturerCode") or item.get("type"),
+                    category="air_conditioner" if is_air else "light",
+                    capabilities={str(value) for value in capabilities if value},
                     raw=item,
                 )
             )
         return devices
+
+    async def list_air_conditioners(self) -> list[SmartThingsDevice]:
+        return [
+            device for device in await self.list_controllable_devices()
+            if device.category == "air_conditioner"
+        ]
 
     async def get_device_status(self, device_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/devices/{device_id}/status")
@@ -137,15 +163,36 @@ class SmartThingsClient:
             "supported_features": [],
             "raw_state": status,
             "source": "smartthings",
+            "category": "air_conditioner",
         }
+
+    @staticmethod
+    def normalize_switch_state(status: dict[str, Any]) -> dict[str, Any]:
+        level = _attribute(status, "switchLevel", "level")
+        return {
+            "power": _attribute(status, "switch", "switch") == "on",
+            "level": level if isinstance(level, (int, float)) else None,
+            "source": "smartthings",
+            "category": "light",
+            "supported_features": ["level"] if level is not None else [],
+            "raw_state": status,
+        }
+
+    @classmethod
+    def normalize_device_state(
+        cls, device: SmartThingsDevice, status: dict[str, Any]
+    ) -> dict[str, Any]:
+        if device.category == "air_conditioner":
+            return cls.normalize_ac_state(status)
+        return cls.normalize_switch_state(status)
 
     async def read_all_states(self) -> dict[str, Any]:
         results: list[dict[str, Any]] = []
-        for device in await self.list_air_conditioners():
+        for device in await self.list_controllable_devices():
             try:
                 status = await self.get_device_status(device.device_id)
                 results.append(
-                    {"device": device.public_dict(), "state": self.normalize_ac_state(status)}
+                    {"device": device.public_dict(), "state": self.normalize_device_state(device, status)}
                 )
             except (SmartThingsError, aiohttp.ClientError, TimeoutError) as exc:
                 results.append({"device": device.public_dict(), "state": None, "error": str(exc)})
@@ -162,31 +209,35 @@ class SmartThingsClient:
             raise SmartThingsError("SmartThings rejected the device command")
 
     async def _confirmed_state(
-        self, device_id: str, predicate: Any
+        self, device: SmartThingsDevice, predicate: Any
     ) -> tuple[dict[str, Any], bool]:
         state: dict[str, Any] = {}
         for delay in (1.0, 1.5, 2.0):
             await asyncio.sleep(delay)
-            state = self.normalize_ac_state(await self.get_device_status(device_id))
+            state = self.normalize_device_state(
+                device, await self.get_device_status(device.device_id)
+            )
             if predicate(state):
                 return state, True
         return state, False
 
     async def _device(self, device_id: str) -> SmartThingsDevice:
-        for device in await self.list_air_conditioners():
+        for device in await self.list_controllable_devices():
             if device.device_id == device_id:
                 return device
         raise SmartThingsError("Samsung device is not available")
 
     async def set_power_confirmed(self, device_id: str, value: bool) -> dict[str, Any]:
         device = await self._device(device_id)
-        before = self.normalize_ac_state(await self.get_device_status(device_id))
+        before = self.normalize_device_state(
+            device, await self.get_device_status(device_id)
+        )
         await self._commands(
             device_id,
             [{"component": "main", "capability": "switch", "command": "on" if value else "off"}],
         )
         after, confirmed = await self._confirmed_state(
-            device_id, lambda state: state["power"] is value
+            device, lambda state: state["power"] is value
         )
         return {
             "device": device.public_dict(), "requested_power": value,
@@ -202,6 +253,8 @@ class SmartThingsClient:
         fan: str | None = None,
     ) -> dict[str, Any]:
         device = await self._device(device_id)
+        if device.category != "air_conditioner":
+            raise SmartThingsError("climate commands require an air conditioner")
         before = self.normalize_ac_state(await self.get_device_status(device_id))
         commands: list[dict[str, Any]] = []
         if temperature is not None:
@@ -221,7 +274,7 @@ class SmartThingsClient:
                 fan is None or state["fan_mode"] == fan,
             ))
 
-        after, confirmed = await self._confirmed_state(device_id, matches)
+        after, confirmed = await self._confirmed_state(device, matches)
         return {
             "device": device.public_dict(),
             "requested": {"temperature": temperature, "mode": mode, "fan": fan},

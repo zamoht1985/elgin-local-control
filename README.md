@@ -1,4 +1,4 @@
-# Controle de ar-condicionado Elgin e Samsung
+# Controle da Casa
 
 Controle responsivo para aparelhos Elgin/AUX e Samsung SmartThings, com descoberta
 de múltiplos dispositivos, comandos cloud confirmados, timers e histórico. O projeto continua
@@ -101,6 +101,10 @@ renovação automática do token. Nunca coloque um token no GitHub ou no código
 
 O identificador interno Samsung recebe o prefixo `smartthings:`. Assim, o mesmo
 endpoint da aplicação encaminha cada comando ao provedor correto sem colisões.
+
+Interruptores eWeLink vinculados ao SmartThings aparecem agrupados em **Luzes**.
+A página de iluminação oferece interruptores individuais, ações para acender ou
+apagar todas, nome personalizado, timers e histórico por dispositivo.
 
 Após validar a leitura, um comando de energia exige desativar conscientemente
 `READ_ONLY` e acrescentar a confirmação explícita:

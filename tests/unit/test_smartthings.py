@@ -60,3 +60,43 @@ def test_discovery_prefixes_smartthings_device_id() -> None:
 
     assert devices[0].public_dict()["endpoint_id"] == "smartthings:device-id"
     assert devices[0].public_dict()["provider"] == "smartthings"
+    assert devices[0].public_dict()["category"] == "air_conditioner"
+
+
+def test_discovers_and_normalizes_ewelink_switch() -> None:
+    class FakeClient(SmartThingsClient):
+        async def _request(self, method, path, body=None):
+            return {
+                "items": [{
+                    "deviceId": "light-id", "label": "Luz da sala",
+                    "components": [{
+                        "capabilities": [{"id": "switch"}],
+                        "categories": [{"name": "Switch"}],
+                    }],
+                }]
+            }
+
+    device = asyncio.run(FakeClient("token").list_controllable_devices())[0]
+    state = SmartThingsClient.normalize_switch_state({
+        "components": {"main": {"switch": {"switch": {"value": "off"}}}}
+    })
+
+    assert device.public_dict()["category"] == "light"
+    assert state["power"] is False
+    assert state["category"] == "light"
+
+
+def test_does_not_classify_television_as_light() -> None:
+    class FakeClient(SmartThingsClient):
+        async def _request(self, method, path, body=None):
+            return {"items": [{
+                "deviceId": "tv-id", "label": "TV",
+                "components": [{
+                    "capabilities": [{"id": "switch"}],
+                    "categories": [{"name": "Television"}],
+                }],
+            }]}
+
+    devices = asyncio.run(FakeClient("token").list_controllable_devices())
+
+    assert devices == []

@@ -2,6 +2,7 @@ const passwordInput = document.querySelector("#password");
 const message = document.querySelector("#message");
 let selectedDeviceId = null;
 let deviceItems = [];
+let lightItems = [];
 let currentState = null;
 let isBusy = false;
 let authenticated = false;
@@ -84,7 +85,7 @@ function renderDeviceCards() {
   const list = document.querySelector("#device-list");
   list.replaceChildren();
   document.querySelector("#device-count").textContent =
-    `${deviceItems.length} ${deviceItems.length === 1 ? "dispositivo" : "dispositivos"}`;
+    `${deviceItems.length} ${deviceItems.length === 1 ? "ar" : "ares"} · ${lightItems.length} ${lightItems.length === 1 ? "luz" : "luzes"}`;
   for (const item of deviceItems) {
     const state = item.state;
     const button = document.createElement("button");
@@ -121,6 +122,26 @@ function renderDeviceCards() {
     summary.append(power, temp);
     button.append(icon, copy, summary);
     button.addEventListener("click", () => selectDevice(item.device.endpoint_id));
+    list.append(button);
+  }
+  if (lightItems.length) {
+    const online = lightItems.filter((item) => item.state).length;
+    const on = lightItems.filter((item) => item.state?.power).length;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "device-card lights-entry";
+    button.dataset.available = "true";
+    button.innerHTML = `
+      <span class="device-card-icon" aria-hidden="true">⌁</span>
+      <span class="device-card-copy">
+        <span class="device-card-name">Luzes</span>
+        <span class="device-card-state">${online} de ${lightItems.length} disponíveis</span>
+      </span>
+      <span class="device-card-summary">
+        <span class="device-card-power ${on ? "on" : ""}">${on} ${on === 1 ? "acesa" : "acesas"}</span>
+        <span class="device-card-temp">Abrir ›</span>
+      </span>`;
+    button.addEventListener("click", () => { window.location.href = "/lights"; });
     list.append(button);
   }
 }
@@ -199,8 +220,10 @@ async function selectDevice(deviceId) {
 }
 
 function render(body) {
-  deviceItems = body.devices || [];
-  if (!deviceItems.length) {
+  const allItems = body.devices || [];
+  deviceItems = allItems.filter((item) => (item.device.category || "air_conditioner") === "air_conditioner");
+  lightItems = allItems.filter((item) => item.device.category === "light");
+  if (!allItems.length) {
     showDeviceDetails(false);
     throw new Error("Nenhum equipamento disponível");
   }
@@ -213,7 +236,7 @@ function render(body) {
   if (selectedDeviceId) renderSelected();
   else {
     setConnected(true);
-    show("Selecione um aparelho para abrir os controles.");
+    show(deviceItems.length ? "Selecione um ar para abrir os controles." : "Abra Luzes para controlar os interruptores.");
   }
 }
 
