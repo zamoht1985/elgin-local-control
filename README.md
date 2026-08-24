@@ -1,7 +1,7 @@
-# Elgin Local Control
+# Controle de ar-condicionado Elgin e Samsung
 
-Controle responsivo para aparelhos Elgin/AUX, com descoberta de múltiplos
-dispositivos, comandos cloud confirmados, timers e histórico. O projeto continua
+Controle responsivo para aparelhos Elgin/AUX e Samsung SmartThings, com descoberta
+de múltiplos dispositivos, comandos cloud confirmados, timers e histórico. O projeto continua
 com uma trilha de diagnóstico LAN para viabilizar controle totalmente offline.
 
 ## Instalação no Windows
@@ -87,6 +87,20 @@ Timers e histórico usam SQLite em `ELGIN_DATA_PATH` (padrão
 `data/elgin-control.db`). Isso é persistente no notebook-servidor. No Render
 gratuito, o disco é efêmero e o serviço pode adormecer, portanto os timers devem
 ser considerados apenas experimentais até a migração para o servidor local.
+
+## Samsung SmartThings
+
+O conector SmartThings lista automaticamente os ares-condicionados Samsung da
+conta e oferece energia, temperatura, modo, ventilação, timer e histórico. Para
+uma validação inicial, configure `SMARTTHINGS_TOKEN` no `.env` local ou em
+**Environment** no Render.
+
+Tokens pessoais novos do SmartThings expiram em 24 horas e servem somente para
+testes. A integração permanente deve migrar para OAuth Service Integration, com
+renovação automática do token. Nunca coloque um token no GitHub ou no código.
+
+O identificador interno Samsung recebe o prefixo `smartthings:`. Assim, o mesmo
+endpoint da aplicação encaminha cada comando ao provedor correto sem colisões.
 
 Após validar a leitura, um comando de energia exige desativar conscientemente
 `READ_ONLY` e acrescentar a confirmação explícita:

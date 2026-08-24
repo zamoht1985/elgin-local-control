@@ -22,3 +22,5 @@ services:
         sync: false
       - key: ELGIN_FAMILY_PASSWORD
         sync: false
+      - key: SMARTTHINGS_TOKEN
+        sync: false

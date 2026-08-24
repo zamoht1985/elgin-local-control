@@ -17,6 +17,7 @@ const labels = {
   low: "Baixa",
   turbo: "Turbo",
   mute: "Silenciosa",
+  windFree: "WindFree",
 };
 const translatedErrors = {
   "invalid password": "Senha incorreta.",
@@ -97,6 +98,8 @@ function renderDeviceCards() {
     const copy = document.createElement("span");
     const name = document.createElement("span");
     const status = document.createElement("span");
+    const summary = document.createElement("span");
+    const power = document.createElement("span");
     const temp = document.createElement("span");
     icon.className = "device-card-icon";
     icon.textContent = "❄";
@@ -104,11 +107,19 @@ function renderDeviceCards() {
     name.className = "device-card-name";
     name.textContent = item.device.name;
     status.className = "device-card-state";
-    status.textContent = state ? (state.power ? "Ligado" : "Desligado") : "Indisponível";
+    const provider = item.device.provider === "smartthings" ? "Samsung" : "Elgin";
+    status.textContent = provider;
+    summary.className = "device-card-summary";
+    power.className = "device-card-power";
+    power.classList.toggle("on", Boolean(state?.power));
+    power.textContent = state ? (state.power ? "Ligado" : "Desligado") : "Indisponível";
     temp.className = "device-card-temp";
-    temp.textContent = state && state.target_temperature != null ? `${state.target_temperature}°` : "—";
+    temp.textContent = state?.power && state.target_temperature != null
+      ? `${state.target_temperature} °C`
+      : "";
     copy.append(name, status);
-    button.append(icon, copy, temp);
+    summary.append(power, temp);
+    button.append(icon, copy, summary);
     button.addEventListener("click", () => selectDevice(item.device.endpoint_id));
     list.append(button);
   }
@@ -138,19 +149,32 @@ function renderSelected() {
     `${Math.max(0, Math.min(270, ((temperature - 16) / 16) * 270))}deg`,
   );
   document.querySelector("#target-input").value = temperature;
-  document.querySelector("#fan-input").value = state.fan_mode;
+  const supportedModes = state.supported_modes || ["cool", "heat", "dry", "fan", "auto"];
+  document.querySelectorAll(".mode-button").forEach((button) => {
+    button.hidden = !supportedModes.includes(button.dataset.mode);
+  });
+  const supportedFans = state.supported_fan_modes || ["auto", "low", "medium", "high", "turbo", "mute"];
+  const fanInput = document.querySelector("#fan-input");
+  Array.from(fanInput.options).forEach((option) => {
+    option.hidden = !supportedFans.includes(option.value);
+    option.disabled = option.hidden;
+  });
+  fanInput.value = supportedFans.includes(state.fan_mode) ? state.fan_mode : supportedFans[0];
   document.querySelector("#fan").textContent = labels[state.fan_mode] || state.fan_mode;
   document.querySelector("#room-temperature").textContent =
     state.room_temperature == null ? "Não informado" : `${state.room_temperature} °C`;
-  document.querySelector("#source").textContent =
-    state.source === "aux_cloud" ? "Nuvem Elgin" : state.source;
+  const sourceLabel = state.source === "smartthings" ? "Nuvem Samsung" : "Nuvem Elgin";
+  document.querySelector("#source").textContent = sourceLabel;
+  document.querySelector("#provider-label").textContent = sourceLabel;
   document.querySelector("#last-update").textContent =
     `Atualizado às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
   document.querySelectorAll(".feature-button").forEach((button) => {
+    button.hidden = !(state.supported_features || []).includes(button.dataset.feature);
     const active = Boolean(state[button.dataset.feature]);
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
+  document.querySelector("#features-panel").hidden = !(state.supported_features || []).length;
   selectMode(state.mode);
   setConnected(true);
 }

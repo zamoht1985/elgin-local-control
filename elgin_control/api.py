@@ -116,7 +116,7 @@ class ClimateRequest(BaseModel):
     device_id: Annotated[str, Field(min_length=1, max_length=128)]
     temperature: Annotated[float | None, Field(ge=16, le=32, multiple_of=0.5)] = None
     mode: Literal["cool", "heat", "dry", "fan", "auto"] | None = None
-    fan: Literal["auto", "low", "medium", "high", "turbo", "mute"] | None = None
+    fan: Literal["auto", "low", "medium", "high", "turbo", "mute", "windFree"] | None = None
 
     @model_validator(mode="after")
     def require_a_change(self) -> "ClimateRequest":
@@ -138,6 +138,27 @@ class TimerRequest(BaseModel):
     delay_minutes: Annotated[int, Field(ge=1, le=1440)]
 
 
+def _is_smartthings(device_id: str) -> bool:
+    return device_id.startswith("smartthings:")
+
+
+async def _set_power_by_provider(device_id: str, value: bool) -> dict[str, object]:
+    if _is_smartthings(device_id):
+        if not settings.smartthings_token:
+            raise RuntimeError("SmartThings is not configured")
+        from .smartthings import SmartThingsClient
+
+        return await SmartThingsClient(settings.smartthings_token).set_power_confirmed(
+            device_id.removeprefix("smartthings:"), value
+        )
+    username, password = require_cloud_credentials()
+    from .cloud import AuxCloudClient
+
+    return await AuxCloudClient(settings.cloud_region).set_power_confirmed(
+        username, password, value, endpoint_id=device_id
+    )
+
+
 async def _execute_timer(timer_id: str) -> None:
     timer = activity_store.get_timer(timer_id)
     if not timer or timer["status"] != "pending":
@@ -152,16 +173,8 @@ async def _execute_timer(timer_id: str) -> None:
         activity_store.update_timer(timer_id, "running")
         if settings.read_only:
             raise RuntimeError("server is in read-only mode")
-        username, password = require_cloud_credentials()
-        from .cloud import AuxCloudClient
-
         async with write_lock:
-            result = await AuxCloudClient(settings.cloud_region).set_power_confirmed(
-                username,
-                password,
-                timer["action"],
-                endpoint_id=timer["device_id"],
-            )
+            result = await _set_power_by_provider(timer["device_id"], timer["action"])
         if not result["confirmed"]:
             raise RuntimeError("device did not confirm requested state")
         activity_store.update_timer(timer_id, "completed")
@@ -274,49 +287,74 @@ async def diagnose_device(
 
 @app.get("/api/cloud/devices", dependencies=[Depends(require_api_token)])
 async def cloud_devices() -> dict[str, object]:
-    from .cloud import AuxCloudClient, AuxCloudError
+    devices: list[dict[str, object]] = []
+    errors: dict[str, str] = {}
+    if settings.cloud_username and settings.cloud_password:
+        from .cloud import AuxCloudClient
 
-    username, password = require_cloud_credentials()
-    try:
-        return await AuxCloudClient(settings.cloud_region).discover(username, password)
-    except AuxCloudError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        try:
+            discovery = await AuxCloudClient(settings.cloud_region).discover(
+                settings.cloud_username, settings.cloud_password
+            )
+            for family in discovery.get("families", []):
+                devices.extend(family.get("devices", []))
+                devices.extend(family.get("shared_devices", []))
+        except Exception as exc:
+            errors["aux_cloud"] = str(exc)
+    if settings.smartthings_token:
+        from .smartthings import SmartThingsClient
+
+        try:
+            samsung = await SmartThingsClient(settings.smartthings_token).list_air_conditioners()
+            devices.extend(device.public_dict() for device in samsung)
+        except Exception as exc:
+            errors["smartthings"] = str(exc)
+    return {"devices": devices, "provider_errors": errors}
 
 
 @app.get("/api/cloud/state", dependencies=[Depends(require_api_token)])
 async def cloud_state() -> dict[str, object]:
-    from .cloud import AuxCloudClient, AuxCloudError
+    devices: list[dict[str, object]] = []
+    errors: dict[str, str] = {}
+    if settings.cloud_username and settings.cloud_password:
+        from .cloud import AuxCloudClient
 
-    username, password = require_cloud_credentials()
-    try:
-        result = await AuxCloudClient(settings.cloud_region).read_all_states(
-            username, password
-        )
-        for item in result["devices"]:
-            if item.get("state"):
-                activity_store.observe_state(
-                    item["device"]["endpoint_id"],
-                    item["device"]["name"],
-                    item["state"],
-                )
-        return result
-    except AuxCloudError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        try:
+            result = await AuxCloudClient(settings.cloud_region).read_all_states(
+                settings.cloud_username, settings.cloud_password
+            )
+            devices.extend(result["devices"])
+        except Exception as exc:
+            errors["aux_cloud"] = str(exc)
+    if settings.smartthings_token:
+        from .smartthings import SmartThingsClient
+
+        try:
+            result = await SmartThingsClient(settings.smartthings_token).read_all_states()
+            devices.extend(result["devices"])
+        except Exception as exc:
+            errors["smartthings"] = str(exc)
+    if not devices and errors:
+        raise HTTPException(status_code=502, detail="; ".join(errors.values()))
+    aux_configured = bool(settings.cloud_username and settings.cloud_password)
+    if not devices and not (aux_configured or settings.smartthings_token):
+        raise HTTPException(status_code=503, detail="No cloud provider is configured")
+    for item in devices:
+        if item.get("state"):
+            activity_store.observe_state(
+                item["device"]["endpoint_id"], item["device"]["name"], item["state"]
+            )
+    return {"login": "ok", "devices": devices, "provider_errors": errors}
 
 
 @app.post("/api/cloud/power", dependencies=[Depends(require_api_token)])
 async def cloud_power(request: PowerRequest) -> dict[str, object]:
     if settings.read_only:
         raise HTTPException(status_code=403, detail="server is in read-only mode")
-    from .cloud import AuxCloudClient, AuxCloudError
-
-    username, password = require_cloud_credentials()
     try:
         async with write_lock:
-            result = await AuxCloudClient(settings.cloud_region).set_power_confirmed(
-                username, password, request.value, endpoint_id=request.device_id
-            )
-    except AuxCloudError as exc:
+            result = await _set_power_by_provider(request.device_id, request.value)
+    except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not result["confirmed"]:
         raise HTTPException(status_code=504, detail="device did not confirm requested state")
@@ -334,22 +372,28 @@ async def cloud_power(request: PowerRequest) -> dict[str, object]:
 async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
     if settings.read_only:
         raise HTTPException(status_code=403, detail="server is in read-only mode")
-    from .cloud import AuxCloudClient, AuxCloudError
-
-    username, password = require_cloud_credentials()
     try:
         async with write_lock:
-            result = await AuxCloudClient(settings.cloud_region).set_climate_confirmed(
-                username,
-                password,
-                endpoint_id=request.device_id,
-                temperature=request.temperature,
-                mode=request.mode,
-                fan=request.fan,
-            )
+            if _is_smartthings(request.device_id):
+                if not settings.smartthings_token:
+                    raise RuntimeError("SmartThings is not configured")
+                from .smartthings import SmartThingsClient
+
+                result = await SmartThingsClient(settings.smartthings_token).set_climate_confirmed(
+                    request.device_id.removeprefix("smartthings:"),
+                    temperature=request.temperature, mode=request.mode, fan=request.fan,
+                )
+            else:
+                username, password = require_cloud_credentials()
+                from .cloud import AuxCloudClient
+
+                result = await AuxCloudClient(settings.cloud_region).set_climate_confirmed(
+                    username, password, endpoint_id=request.device_id,
+                    temperature=request.temperature, mode=request.mode, fan=request.fan,
+                )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except AuxCloudError as exc:
+    except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not result["confirmed"]:
         raise HTTPException(
@@ -370,6 +414,11 @@ async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
 async def cloud_feature(request: FeatureRequest) -> dict[str, object]:
     if settings.read_only:
         raise HTTPException(status_code=403, detail="server is in read-only mode")
+    if _is_smartthings(request.device_id):
+        raise HTTPException(
+            status_code=422,
+            detail="Este recurso avançado ainda não está disponível para o aparelho Samsung",
+        )
     from .cloud import AuxCloudClient, AuxCloudError
 
     username, password = require_cloud_credentials()

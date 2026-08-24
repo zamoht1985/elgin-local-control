@@ -30,6 +30,10 @@ def test_dashboard_script_is_served() -> None:
     assert "async function createTimer" in response.text
     assert 'powerToggle.dataset.power = String(requestedPower)' in response.text
     assert response.headers["content-type"].startswith("text/javascript")
+    assert 'state.source === "smartthings" ? "Nuvem Samsung"' in response.text
+    assert "supported_fan_modes" in response.text
+    assert 'power.className = "device-card-power"' in response.text
+    assert 'state.power ? "Ligado" : "Desligado"' in response.text
 
 
 def test_health_reports_boolean_read_only_mode() -> None:

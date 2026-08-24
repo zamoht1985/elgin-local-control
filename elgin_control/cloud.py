@@ -90,6 +90,7 @@ class CloudDevice:
             "name": self.name,
             "product_id": self.product_id,
             "mac": self.mac,
+            "provider": "aux_cloud",
         }
 
 
@@ -376,6 +377,9 @@ class AuxCloudClient:
             "horizontal_swing": params.get("ac_hdir"),
             "raw_state": params,
             "source": "aux_cloud",
+            "supported_modes": list(AC_MODE_VALUES),
+            "supported_fan_modes": list(AC_FAN_VALUES),
+            "supported_features": list(AC_FEATURE_PARAMS),
         }
 
     async def read_all_states(self, username: str, password: str) -> dict[str, Any]:
@@ -468,8 +472,12 @@ class AuxCloudClient:
                 raise ValueError("temperature must be 16..32 in 0.5 °C increments")
             requested["temp"] = int(temperature * 10)
         if mode is not None:
+            if mode not in AC_MODE_VALUES:
+                raise ValueError(f"unsupported AUX mode: {mode}")
             requested["ac_mode"] = AC_MODE_VALUES[mode]
         if fan is not None:
+            if fan not in AC_FAN_VALUES:
+                raise ValueError(f"unsupported AUX fan mode: {fan}")
             requested["ac_mark"] = AC_FAN_VALUES[fan]
         if not requested:
             raise ValueError("at least one climate value is required")
