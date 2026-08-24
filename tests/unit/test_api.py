@@ -19,6 +19,8 @@ def test_control_panel_is_served() -> None:
     assert ".gauge { width:min(58vw,220px)" in response.text
     assert 'id="power-toggle"' in response.text
     assert response.text.count('id="power-action-label"') == 1
+    assert "button { touch-action:manipulation" in response.text
+    assert "grid-template-columns:64px minmax(0,1fr) 64px" in response.text
     assert "@media(max-width:520px)" in response.text
 
 
