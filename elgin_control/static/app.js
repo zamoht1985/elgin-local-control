@@ -123,6 +123,12 @@ function renderSelected() {
   document.querySelector("#device").textContent = item.device.name;
   document.querySelector("#power").textContent = state.power ? "Ligado" : "Desligado";
   document.querySelector("#state-pill").classList.toggle("on", state.power);
+  const powerToggle = document.querySelector("#power-toggle");
+  const requestedPower = !state.power;
+  powerToggle.dataset.power = String(requestedPower);
+  powerToggle.classList.toggle("button-primary", requestedPower);
+  powerToggle.classList.toggle("button-danger", !requestedPower);
+  document.querySelector("#power-action-label").textContent = requestedPower ? "Ligar" : "Desligar";
   document.querySelector("#temperature-number").textContent =
     Number.isFinite(temperature) ? temperature.toLocaleString("pt-BR") : "--";
   document.querySelector("#gauge-mode").textContent =

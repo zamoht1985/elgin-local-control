@@ -17,6 +17,8 @@ def test_control_panel_is_served() -> None:
     assert ".device-list { display:flex; flex-direction:column" in response.text
     assert "overflow-x:auto" not in response.text
     assert ".gauge { width:min(58vw,220px)" in response.text
+    assert 'id="power-toggle"' in response.text
+    assert response.text.count('id="power-action-label"') == 1
     assert "@media(max-width:520px)" in response.text
 
 
@@ -24,6 +26,7 @@ def test_dashboard_script_is_served() -> None:
     response = TestClient(app).get("/assets/app.js")
     assert response.status_code == 200
     assert "async function createTimer" in response.text
+    assert 'powerToggle.dataset.power = String(requestedPower)' in response.text
     assert response.headers["content-type"].startswith("text/javascript")
 
 
