@@ -16,6 +16,7 @@ def test_control_panel_is_served() -> None:
     assert 'id="history-list"' in response.text
     assert ".device-list { display:flex; flex-direction:column" in response.text
     assert "overflow-x:auto" not in response.text
+    assert ".gauge { width:min(58vw,220px)" in response.text
     assert "@media(max-width:520px)" in response.text
 
 
