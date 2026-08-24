@@ -55,6 +55,7 @@ function setAuthenticated(value) {
   authenticated = value;
   document.querySelector("#login-card").hidden = value;
   document.querySelector("#control-card").hidden = !value;
+  document.querySelector("#header-refresh").hidden = !value;
   if (!value) setConnected(false);
 }
 
@@ -455,6 +456,7 @@ document.querySelectorAll(".feature-button").forEach((button) => {
   button.addEventListener("click", () => toggleFeature(button));
 });
 document.querySelector("#refresh").addEventListener("click", refresh);
+document.querySelector("#header-refresh").addEventListener("click", refresh);
 document.querySelector("#create-timer").addEventListener("click", createTimer);
 document.querySelector("#apply").addEventListener("click", async () => {
   const temperature = Number(document.querySelector("#target-input").value);

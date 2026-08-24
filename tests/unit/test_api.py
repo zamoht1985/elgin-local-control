@@ -18,6 +18,7 @@ def test_control_panel_is_served() -> None:
     assert "overflow-x:auto" not in response.text
     assert ".gauge { width:min(58vw,220px)" in response.text
     assert 'id="power-toggle"' in response.text
+    assert 'id="header-refresh"' in response.text
     assert response.text.count('id="power-action-label"') == 1
     assert "button { touch-action:manipulation" in response.text
     assert "grid-template-columns:64px minmax(0,1fr) 64px" in response.text
@@ -34,6 +35,7 @@ def test_dashboard_script_is_served() -> None:
     assert "supported_fan_modes" in response.text
     assert 'power.className = "device-card-power"' in response.text
     assert 'state.power ? "Ligado" : "Desligado"' in response.text
+    assert 'querySelector("#header-refresh").addEventListener("click", refresh)' in response.text
 
 
 def test_lights_page_and_script_are_served() -> None:
