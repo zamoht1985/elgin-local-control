@@ -133,7 +133,7 @@ function renderDeviceCards() {
     button.className = "device-card lights-entry";
     button.dataset.available = "true";
     button.innerHTML = `
-      <span class="device-card-icon" aria-hidden="true">⌁</span>
+      <span class="device-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18h6M10 21h4M8.5 14.5a6 6 0 1 1 7 0c-.9.7-1.5 1.6-1.5 2.5h-4c0-.9-.6-1.8-1.5-2.5Z"/></svg></span>
       <span class="device-card-copy">
         <span class="device-card-name">Luzes</span>
         <span class="device-card-state">${online} de ${lightItems.length} disponíveis</span>

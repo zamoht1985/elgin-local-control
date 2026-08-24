@@ -37,6 +37,7 @@ def test_dashboard_script_is_served() -> None:
     assert "supported_fan_modes" in response.text
     assert 'power.className = "device-card-power"' in response.text
     assert 'state.power ? "Ligado" : "Desligado"' in response.text
+    assert 'M8.5 14.5a6 6 0 1 1 7 0' in response.text
     assert 'querySelector("#header-refresh").addEventListener("click", refresh)' in response.text
 
 

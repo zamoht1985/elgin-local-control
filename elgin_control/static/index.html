@@ -30,6 +30,7 @@
     @media(max-width:820px) { .shell { width:min(100% - 24px,680px); padding-top:16px }.dashboard { grid-template-columns:1fr }.hero { grid-row:auto; min-height:auto }.history-panel,.status-panel { grid-column:auto }.gauge-wrap { padding:22px 0 14px } }
     @media(max-width:520px) { .clock { display:none }.header-side { gap:7px }.connection { padding:9px }.connection span:last-child { display:none }.device-list-panel { padding:17px }.device-card { min-height:64px; padding:11px 12px }.hero,.controls-panel,.features-panel,.timer-panel,.history-panel,.status-panel { border-radius:20px; padding:20px }.gauge-wrap { padding:12px 0 7px }.gauge { width:min(58vw,220px) }.gauge::before { inset:12px }.range-label { width:min(53vw,190px) }.temperature-stepper { grid-template-columns:64px minmax(0,1fr) 64px; gap:14px }.step-button,#target-input { min-height:60px }.step-button { min-width:64px; font-size:1.75rem }.field-grid,.timer-form { grid-template-columns:1fr }.metrics { grid-template-columns:1fr 1fr }.metric:last-child { grid-column:1/-1 }.mode-grid { grid-template-columns:repeat(2,1fr) }.power-actions { position:sticky; bottom:max(10px,env(safe-area-inset-bottom)); z-index:4; padding:8px; margin:18px -8px -8px; border:1px solid var(--line); border-radius:17px; background:rgba(7,18,36,.9); backdrop-filter:blur(14px) } }
     @media(prefers-reduced-motion:reduce) { * { transition:none!important } }
+    .device-card-icon svg { width:22px; height:22px }
   </style>
 </head>
 <body>
