@@ -17,7 +17,9 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .history import ActivityStore
 
-OAUTH_BASE_URL = "https://api.smartthings.com/v1/oauth"
+# OAuth-In/API_ONLY apps created by the SmartThings CLI use the legacy OAuth
+# endpoints. The /v1/oauth endpoints belong to the newer API Access App flow.
+OAUTH_BASE_URL = "https://api.smartthings.com/oauth"
 PROVIDER = "smartthings"
 SCOPES = "r:locations:* r:devices:* x:devices:*"
 

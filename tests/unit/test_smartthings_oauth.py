@@ -23,7 +23,7 @@ def test_state_is_signed_and_authorization_url_has_required_scopes(tmp_path) -> 
     manager.verify_state(state)
     url = manager.authorization_url()
 
-    assert url.startswith("https://api.smartthings.com/v1/oauth/authorize?")
+    assert url.startswith("https://api.smartthings.com/oauth/authorize?")
     assert "r%3Adevices%3A%2A" in url
     assert "x%3Adevices%3A%2A" in url
 
