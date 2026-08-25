@@ -95,6 +95,26 @@ conta e oferece energia, temperatura, modo, ventilação, timer e histórico. Pa
 uma validação inicial, configure `SMARTTHINGS_TOKEN` no `.env` local ou em
 **Environment** no Render.
 
+Para acesso continuo, configure a integracao OAuth no Render:
+
+```text
+SMARTTHINGS_CLIENT_ID=<clientId do OAuth-In App>
+SMARTTHINGS_CLIENT_SECRET=<clientSecret do OAuth-In App>
+SMARTTHINGS_REDIRECT_URI=https://elgin-local-control.onrender.com/api/smartthings/oauth/callback
+SMARTTHINGS_TOKEN_ENCRYPTION_KEY=<segredo aleatorio longo>
+```
+
+Depois do deploy, entre no site com a senha familiar e abra
+`/api/smartthings/oauth/start`. O servidor solicita os escopos
+`r:locations:*`, `r:devices:*` e `x:devices:*`, guarda o par de tokens
+criptografado e o renova automaticamente. `SMARTTHINGS_TOKEN` permanece como
+fallback temporario e pode ser removido depois da conexao OAuth.
+
+O banco configurado em `ELGIN_DATA_PATH` precisa ser persistente. O filesystem
+do plano gratuito do Render e efemero; sem disco ou datastore persistente sera
+necessario reconectar a conta depois de um redeploy ou reinicializacao que apague
+o arquivo.
+
 Tokens pessoais novos do SmartThings expiram em 24 horas e servem somente para
 testes. A integração permanente deve migrar para OAuth Service Integration, com
 renovação automática do token. Nunca coloque um token no GitHub ou no código.

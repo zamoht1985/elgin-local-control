@@ -11,7 +11,7 @@ from importlib import resources
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, model_validator
 
@@ -48,6 +48,7 @@ LOGIN_WINDOW_SECONDS = 60 * 15
 LOGIN_MAX_FAILURES = 5
 login_failures: dict[str, deque[float]] = defaultdict(deque)
 write_lock = asyncio.Lock()
+smartthings_refresh_lock = asyncio.Lock()
 
 
 def _session_value(expires_at: int) -> str:
@@ -152,13 +153,37 @@ def _is_smartthings(device_id: str) -> bool:
     return device_id.startswith("smartthings:")
 
 
+def _smartthings_oauth_manager():
+    from .smartthings_oauth import SmartThingsOAuthManager
+
+    return SmartThingsOAuthManager(
+        activity_store,
+        client_id=settings.smartthings_client_id,
+        client_secret=settings.smartthings_client_secret,
+        redirect_uri=settings.smartthings_redirect_uri,
+        encryption_secret=settings.smartthings_encryption_key or settings.api_token,
+        refresh_lock=smartthings_refresh_lock,
+    )
+
+
+def _smartthings_client():
+    from .smartthings import SmartThingsClient
+
+    oauth = _smartthings_oauth_manager()
+    if oauth.is_connected():
+        return SmartThingsClient(token_provider=oauth.access_token)
+    if settings.smartthings_token:
+        return SmartThingsClient(settings.smartthings_token)
+    raise RuntimeError("SmartThings is not connected")
+
+
+def _smartthings_available() -> bool:
+    return bool(settings.smartthings_token) or _smartthings_oauth_manager().is_connected()
+
+
 async def _set_power_by_provider(device_id: str, value: bool) -> dict[str, object]:
     if _is_smartthings(device_id):
-        if not settings.smartthings_token:
-            raise RuntimeError("SmartThings is not configured")
-        from .smartthings import SmartThingsClient
-
-        return await SmartThingsClient(settings.smartthings_token).set_power_confirmed(
+        return await _smartthings_client().set_power_confirmed(
             device_id.removeprefix("smartthings:"), value
         )
     username, password = require_cloud_credentials()
@@ -297,6 +322,54 @@ async def auth_logout() -> Response:
     return response
 
 
+@app.get("/api/smartthings/oauth/start", dependencies=[Depends(require_api_token)])
+async def smartthings_oauth_start() -> Response:
+    try:
+        return RedirectResponse(_smartthings_oauth_manager().authorization_url(), status_code=302)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/smartthings/oauth/callback")
+async def smartthings_oauth_callback(
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> Response:
+    if error:
+        if not state:
+            raise HTTPException(status_code=400, detail="Missing SmartThings OAuth state")
+        try:
+            _smartthings_oauth_manager().verify_state(state)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return RedirectResponse("/?smartthings=denied", status_code=303)
+    if not code or not state:
+        raise HTTPException(status_code=400, detail="Missing SmartThings OAuth response")
+    try:
+        await _smartthings_oauth_manager().exchange_code(code, state)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return RedirectResponse("/?smartthings=connected", status_code=303)
+
+
+@app.get("/api/smartthings/status", dependencies=[Depends(require_api_token)])
+async def smartthings_oauth_status() -> dict[str, object]:
+    oauth = _smartthings_oauth_manager()
+    return {
+        "oauth_configured": oauth.configured,
+        "connected": oauth.is_connected(),
+        "pat_fallback": bool(settings.smartthings_token),
+        "durable_storage": str(settings.data_path).startswith("/var/data/"),
+    }
+
+
+@app.delete("/api/smartthings/connection", dependencies=[Depends(require_api_token)])
+async def smartthings_oauth_disconnect() -> dict[str, bool]:
+    _smartthings_oauth_manager().disconnect()
+    return {"disconnected": True}
+
+
 @app.post("/api/devices/diagnose")
 async def diagnose_device(
     ip: str = Query(...),
@@ -326,11 +399,9 @@ async def cloud_devices() -> dict[str, object]:
                 devices.extend(family.get("shared_devices", []))
         except Exception as exc:
             errors["aux_cloud"] = str(exc)
-    if settings.smartthings_token:
-        from .smartthings import SmartThingsClient
-
+    if _smartthings_available():
         try:
-            samsung = await SmartThingsClient(settings.smartthings_token).list_controllable_devices()
+            samsung = await _smartthings_client().list_controllable_devices()
             devices.extend(device.public_dict() for device in samsung)
         except Exception as exc:
             errors["smartthings"] = str(exc)
@@ -351,18 +422,16 @@ async def cloud_state() -> dict[str, object]:
             devices.extend(result["devices"])
         except Exception as exc:
             errors["aux_cloud"] = str(exc)
-    if settings.smartthings_token:
-        from .smartthings import SmartThingsClient
-
+    if _smartthings_available():
         try:
-            result = await SmartThingsClient(settings.smartthings_token).read_all_states()
+            result = await _smartthings_client().read_all_states()
             devices.extend(result["devices"])
         except Exception as exc:
             errors["smartthings"] = str(exc)
     if not devices and errors:
         raise HTTPException(status_code=502, detail="; ".join(errors.values()))
     aux_configured = bool(settings.cloud_username and settings.cloud_password)
-    if not devices and not (aux_configured or settings.smartthings_token):
+    if not devices and not (aux_configured or _smartthings_available()):
         raise HTTPException(status_code=503, detail="No cloud provider is configured")
     aliases = activity_store.list_device_aliases()
     for item in devices:
@@ -418,11 +487,7 @@ async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
     try:
         async with write_lock:
             if _is_smartthings(request.device_id):
-                if not settings.smartthings_token:
-                    raise RuntimeError("SmartThings is not configured")
-                from .smartthings import SmartThingsClient
-
-                result = await SmartThingsClient(settings.smartthings_token).set_climate_confirmed(
+                result = await _smartthings_client().set_climate_confirmed(
                     request.device_id.removeprefix("smartthings:"),
                     temperature=request.temperature, mode=request.mode, fan=request.fan,
                 )

@@ -24,3 +24,11 @@ services:
         sync: false
       - key: SMARTTHINGS_TOKEN
         sync: false
+      - key: SMARTTHINGS_CLIENT_ID
+        sync: false
+      - key: SMARTTHINGS_CLIENT_SECRET
+        sync: false
+      - key: SMARTTHINGS_REDIRECT_URI
+        value: https://elgin-local-control.onrender.com/api/smartthings/oauth/callback
+      - key: SMARTTHINGS_TOKEN_ENCRYPTION_KEY
+        generateValue: true

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiohttp
@@ -13,6 +14,10 @@ DEVICE_PREFIX = "smartthings:"
 
 
 class SmartThingsError(RuntimeError):
+    pass
+
+
+class SmartThingsUnauthorized(SmartThingsError):
     pass
 
 
@@ -61,27 +66,47 @@ def _celsius(value: Any, unit: str | None) -> Any:
 
 
 class SmartThingsClient:
-    def __init__(self, token: str, timeout: float = 12.0) -> None:
-        if not token:
+    def __init__(
+        self,
+        token: str | None = None,
+        timeout: float = 12.0,
+        token_provider: Callable[[bool], Awaitable[str]] | None = None,
+    ) -> None:
+        if not token and not token_provider:
             raise ValueError("SmartThings token is required")
         self.token = token
+        self.token_provider = token_provider
         self.timeout = aiohttp.ClientTimeout(total=timeout)
 
     async def _request(
         self, method: str, path: str, body: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
-        async with aiohttp.ClientSession(timeout=self.timeout) as session:
-            async with session.request(
-                method, f"{API_BASE_URL}{path}", headers=headers, json=body
-            ) as response:
-                data = await response.json(content_type=None)
-                if response.status >= 400:
-                    message = data.get("message") if isinstance(data, dict) else None
-                    raise SmartThingsError(message or f"SmartThings HTTP {response.status}")
-                if not isinstance(data, dict):
-                    raise SmartThingsError("invalid SmartThings response")
-                return data
+        for attempt in range(2):
+            token = (
+                await self.token_provider(attempt > 0)
+                if self.token_provider
+                else self.token
+            )
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            async with aiohttp.ClientSession(timeout=self.timeout) as session:
+                async with session.request(
+                    method, f"{API_BASE_URL}{path}", headers=headers, json=body
+                ) as response:
+                    try:
+                        data = await response.json(content_type=None)
+                    except (ValueError, aiohttp.ContentTypeError):
+                        data = None
+                    if response.status == 401:
+                        if self.token_provider and attempt == 0:
+                            continue
+                        raise SmartThingsUnauthorized("SmartThings authorization expired")
+                    if response.status >= 400:
+                        message = data.get("message") if isinstance(data, dict) else None
+                        raise SmartThingsError(message or f"SmartThings HTTP {response.status}")
+                    if not isinstance(data, dict):
+                        raise SmartThingsError("invalid SmartThings response")
+                    return data
+        raise SmartThingsUnauthorized("SmartThings authorization expired")
 
     async def list_controllable_devices(self) -> list[SmartThingsDevice]:
         result = await self._request("GET", "/devices")

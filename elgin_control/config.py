@@ -40,6 +40,10 @@ class Settings:
     api_token: str | None = None
     family_password: str | None = None
     smartthings_token: str | None = None
+    smartthings_client_id: str | None = None
+    smartthings_client_secret: str | None = None
+    smartthings_redirect_uri: str | None = None
+    smartthings_encryption_key: str | None = None
     data_path: Path = Path("data/elgin-control.db")
 
     @classmethod
@@ -56,5 +60,9 @@ class Settings:
             api_token=os.getenv("ELGIN_API_TOKEN") or None,
             family_password=os.getenv("ELGIN_FAMILY_PASSWORD") or None,
             smartthings_token=os.getenv("SMARTTHINGS_TOKEN") or None,
+            smartthings_client_id=os.getenv("SMARTTHINGS_CLIENT_ID") or None,
+            smartthings_client_secret=os.getenv("SMARTTHINGS_CLIENT_SECRET") or None,
+            smartthings_redirect_uri=os.getenv("SMARTTHINGS_REDIRECT_URI") or None,
+            smartthings_encryption_key=os.getenv("SMARTTHINGS_TOKEN_ENCRYPTION_KEY") or None,
             data_path=Path(os.getenv("ELGIN_DATA_PATH", "data/elgin-control.db")),
         )

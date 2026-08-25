@@ -70,9 +70,39 @@ class ActivityStore:
                         alias TEXT,
                         updated_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS oauth_tokens (
+                        provider TEXT PRIMARY KEY,
+                        encrypted_bundle TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
                     """
                 )
             self._initialized = True
+
+    def get_oauth_bundle(self, provider: str) -> str | None:
+        self._initialize()
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT encrypted_bundle FROM oauth_tokens WHERE provider=?", (provider,)
+            ).fetchone()
+        return str(row["encrypted_bundle"]) if row else None
+
+    def set_oauth_bundle(self, provider: str, encrypted_bundle: str) -> None:
+        """Replace a rotating token pair in one committed SQLite transaction."""
+        self._initialize()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """INSERT INTO oauth_tokens(provider, encrypted_bundle, updated_at)
+                   VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET
+                   encrypted_bundle=excluded.encrypted_bundle,
+                   updated_at=excluded.updated_at""",
+                (provider, encrypted_bundle, utc_now().isoformat()),
+            )
+
+    def delete_oauth_bundle(self, provider: str) -> None:
+        self._initialize()
+        with self._lock, self._connect() as connection:
+            connection.execute("DELETE FROM oauth_tokens WHERE provider=?", (provider,))
 
     def list_device_aliases(self) -> dict[str, str]:
         self._initialize()
