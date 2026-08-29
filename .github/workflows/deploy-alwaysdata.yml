@@ -1,0 +1,35 @@
+name: Deploy to alwaysdata
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-alwaysdata
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install restricted deploy key
+        env:
+          ALWAYSDATA_SSH_PRIVATE_KEY: ${{ secrets.ALWAYSDATA_SSH_PRIVATE_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$ALWAYSDATA_SSH_PRIVATE_KEY" > ~/.ssh/alwaysdata
+          chmod 600 ~/.ssh/alwaysdata
+          cat > ~/.ssh/known_hosts <<'EOF'
+          ssh-controlecasa.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILFC808n0lKFAA1QsutTFWO+pNyuUo7I1FlCqLn60uO2
+          EOF
+
+      - name: Deploy current main branch
+        run: |
+          ssh -i ~/.ssh/alwaysdata \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            controlecasa@ssh-controlecasa.alwaysdata.net deploy
