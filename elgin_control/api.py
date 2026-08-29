@@ -274,6 +274,28 @@ async def lights_script() -> Response:
     return Response(content=content, media_type="text/javascript")
 
 
+@app.get("/assets/app-icon.svg", include_in_schema=False)
+async def app_icon_svg() -> Response:
+    content = resources.files("elgin_control").joinpath("static/app-icon.svg").read_text(
+        encoding="utf-8"
+    )
+    return Response(content=content, media_type="image/svg+xml")
+
+
+@app.get("/assets/app-icon-180.png", include_in_schema=False)
+async def app_icon_png() -> Response:
+    content = resources.files("elgin_control").joinpath("static/app-icon-180.png").read_bytes()
+    return Response(content=content, media_type="image/png")
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def web_app_manifest() -> Response:
+    content = resources.files("elgin_control").joinpath(
+        "static/manifest.webmanifest"
+    ).read_text(encoding="utf-8")
+    return Response(content=content, media_type="application/manifest+json")
+
+
 @app.get("/api/health")
 async def health() -> dict[str, object]:
     return {"status": "ok", "version": __version__, "read_only": settings.read_only}

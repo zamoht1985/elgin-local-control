@@ -25,6 +25,8 @@ def test_control_panel_is_served() -> None:
     assert "button { touch-action:manipulation" in response.text
     assert "grid-template-columns:64px minmax(0,1fr) 64px" in response.text
     assert "@media(max-width:520px)" in response.text
+    assert 'rel="apple-touch-icon"' in response.text
+    assert 'rel="manifest" href="/manifest.webmanifest"' in response.text
 
 
 def test_dashboard_script_is_served() -> None:
@@ -55,6 +57,23 @@ def test_lights_page_and_script_are_served() -> None:
     assert 'role", "switch"' in script.text
     assert "const pendingIds = new Set()" in script.text
     assert "pendingIds.has(item.device.endpoint_id)" in script.text
+
+
+def test_app_icon_and_manifest_are_served() -> None:
+    client = TestClient(app)
+    svg = client.get("/assets/app-icon.svg")
+    png = client.get("/assets/app-icon-180.png")
+    manifest = client.get("/manifest.webmanifest")
+
+    assert svg.status_code == 200
+    assert svg.headers["content-type"].startswith("image/svg+xml")
+    assert '<path d="M3 11.5 12 4l9 7.5' in svg.text
+    assert png.status_code == 200
+    assert png.headers["content-type"].startswith("image/png")
+    assert png.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert manifest.status_code == 200
+    assert manifest.json()["name"] == "Controle da Casa"
+    assert manifest.json()["display"] == "standalone"
 
 
 def test_health_reports_boolean_read_only_mode() -> None:
