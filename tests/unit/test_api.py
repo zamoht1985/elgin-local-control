@@ -25,6 +25,8 @@ def test_control_panel_is_served() -> None:
     assert "button { touch-action:manipulation" in response.text
     assert "grid-template-columns:64px minmax(0,1fr) 64px" in response.text
     assert "@media(max-width:520px)" in response.text
+    assert "calc(16px + env(safe-area-inset-top,0px))" in response.text
+    assert "max(12px,env(safe-area-inset-left,0px))" in response.text
     assert 'rel="apple-touch-icon"' in response.text
     assert 'rel="manifest" href="/manifest.webmanifest"' in response.text
 
@@ -52,6 +54,8 @@ def test_lights_page_and_script_are_served() -> None:
     assert "Luzes · Controle da Casa" in page.text
     assert 'id="all-off"' in page.text
     assert 'id="settings"' in page.text
+    assert "env(safe-area-inset-top,0px)" in page.text
+    assert "env(safe-area-inset-bottom,0px)" in page.text
     assert script.status_code == 200
     assert 'item.device.category === "light"' in script.text
     assert 'role", "switch"' in script.text
