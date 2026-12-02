@@ -37,6 +37,24 @@
     @media(max-width:520px) { .clock { display:none }.header-side { gap:7px }.connection { padding:9px }.connection span:last-child { display:none }.device-list-panel { padding:17px }.device-card { min-height:64px; padding:11px 12px }.hero,.controls-panel,.features-panel,.timer-panel,.history-panel,.status-panel { border-radius:20px; padding:20px }.gauge-wrap { padding:12px 0 7px }.gauge { width:min(58vw,220px) }.gauge::before { inset:12px }.range-label { width:min(53vw,190px) }.temperature-stepper { grid-template-columns:64px minmax(0,1fr) 64px; gap:14px }.step-button,#target-input { min-height:60px }.step-button { min-width:64px; font-size:1.75rem }.field-grid,.timer-form { grid-template-columns:1fr }.metrics { grid-template-columns:1fr 1fr }.metric:last-child { grid-column:1/-1 }.mode-grid { grid-template-columns:repeat(2,1fr) }.power-actions { position:sticky; bottom:max(10px,env(safe-area-inset-bottom)); z-index:4; padding:8px; margin:18px -8px -8px; border:1px solid var(--line); border-radius:17px; background:rgba(7,18,36,.9); backdrop-filter:blur(14px) } }
     @media(prefers-reduced-motion:reduce) { * { transition:none!important } }
     .device-card-icon svg { width:22px; height:22px }
+    .controls-panel,.status-panel,.field-grid > *, .mode-grid > * { min-width:0 }
+    .status-panel { grid-column:auto }
+    .controls-panel select { min-width:0; max-width:100% }
+    .gauge-content { max-width:calc(100% - 28px) }
+    .gauge-mode,.mode-button,.metric dt,.metric dd { overflow-wrap:anywhere }
+    .metric dt,.metric dd { overflow:visible; white-space:normal }
+    .reading-heading { flex-wrap:wrap }
+    .display-control { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-top:16px; padding-top:16px; border-top:1px solid var(--line) }
+    .display-copy strong,.display-copy span { display:block }
+    .display-copy span,.display-feedback { color:var(--muted); font-size:.8rem }
+    .display-copy span { margin-top:3px }
+    .display-feedback { flex-basis:100%; margin:0; color:var(--red) }
+    @media(max-width:820px) { .dashboard { grid-template-columns:minmax(0,1fr) } }
+    @media(max-width:520px) {
+      .metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
+      .metric:last-child { grid-column:auto }
+      .reading-heading .button { width:100% }
+    }
   </style>
 </head>
 <body>
@@ -56,6 +74,11 @@
         <p class="eyebrow">Ar-condicionado</p><div class="device-heading"><h2 id="device">Aguardando equipamento</h2><div class="state-pill" id="state-pill"><span class="dot"></span><span id="power">—</span></div></div>
         <div class="gauge-wrap"><div><div class="gauge" id="gauge" aria-label="Temperatura configurada"><div class="gauge-content"><div class="gauge-label">Temperatura</div><div class="gauge-value"><span id="temperature-number">--</span><small>°C</small></div><div class="gauge-mode" id="gauge-mode">—</div></div></div><div class="range-label"><span>16°</span><span>32°</span></div></div></div>
         <div class="power-actions"><button class="button button-primary command" id="power-toggle" data-power="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v10M5.6 5.6a9 9 0 1 0 12.8 0"/></svg><span id="power-action-label">Ligar</span></button></div>
+        <div id="display-control" class="display-control" hidden>
+          <div class="display-copy"><strong>Visor do aparelho</strong><span id="display-state" role="status"></span></div>
+          <button class="button button-muted" id="display-toggle" type="button" aria-describedby="display-state"></button>
+          <p class="display-feedback" id="display-feedback" role="status" hidden></p>
+        </div>
       </section>
       <section class="panel controls-panel device-detail" hidden>
         <div class="panel-title"><h3>Ajustes de clima</h3></div>
@@ -65,9 +88,23 @@
           <div id="heating-control" hidden><label for="heating-input">Temperatura de aquecimento (°C)</label><input id="heating-input" type="number" min="16" max="32" step="0.5" inputmode="decimal"></div>
           <div id="fan-control"><label for="fan-input">Velocidade da ventilação</label><select id="fan-input"></select></div>
           <div id="oscillation-control" hidden><label for="oscillation-input">Oscilação do ar</label><select id="oscillation-input"></select></div>
-          <div><label for="refresh">Leitura do equipamento</label><button class="button button-muted" id="refresh" style="width:100%">Atualizar estado</button></div>
         </div>
         <button class="button button-primary button-wide" id="apply">Aplicar ajustes</button>
+      </section>
+      <section class="panel status-panel device-detail" aria-labelledby="reading-title" hidden>
+        <div class="panel-title reading-heading">
+          <h3 id="reading-title">Leitura do equipamento</h3>
+          <button class="button button-muted" id="refresh" type="button">Atualizar estado</button>
+        </div>
+        <dl class="metrics">
+          <div class="metric"><dt>Ambiente</dt><dd id="room-temperature">Não informado</dd></div>
+          <div class="metric"><dt>Temperatura configurada</dt><dd id="reading-target">—</dd></div>
+          <div class="metric"><dt>Modo de operação</dt><dd id="reading-mode">—</dd></div>
+          <div class="metric"><dt>Ventilação</dt><dd id="fan">—</dd></div>
+          <div class="metric" id="oscillation-reading" hidden><dt>Oscilação</dt><dd id="reading-oscillation">—</dd></div>
+          <div class="metric"><dt>Conexão</dt><dd id="source">—</dd></div>
+        </dl>
+        <div class="status-footer"><span class="last-update" id="last-update">Ainda não atualizado</span><button class="text-button" id="logout">Sair deste aparelho</button></div>
       </section>
       <section class="panel features-panel device-detail" id="features-panel" hidden>
         <div class="panel-title"><h3>Funções rápidas</h3><span>Confirmadas pelo aparelho</span></div>
@@ -81,11 +118,8 @@
       <section class="panel history-panel device-detail" hidden>
         <div class="panel-title"><h3>Histórico de funcionamento</h3><span>Persistente no notebook-servidor</span></div><div class="timeline" id="history-list"></div>
       </section>
-      <section class="panel status-panel device-detail" hidden>
-        <div class="panel-title"><h3>Estado do sistema</h3><span id="provider-label">Nuvem</span></div><dl class="metrics"><div class="metric"><div class="metric-icon" aria-hidden="true">🌡</div><dt>Ambiente</dt><dd id="room-temperature">Não informado</dd></div><div class="metric"><div class="metric-icon" aria-hidden="true">☁</div><dt>Conexão</dt><dd id="source">Nuvem Elgin</dd></div><div class="metric"><div class="metric-icon" aria-hidden="true">≋</div><dt>Ventilação</dt><dd id="fan">—</dd></div></dl><div class="status-footer"><span class="last-update" id="last-update">Ainda não atualizado</span><button class="text-button" id="logout">Sair deste aparelho</button></div>
-      </section>
     </main><p id="message" role="status" aria-live="polite"></p>
   </div>
-  <script src="/assets/app.js"></script>
+  <script src="/assets/app.js?v=equipment-readings-display"></script>
 </body>
 </html>

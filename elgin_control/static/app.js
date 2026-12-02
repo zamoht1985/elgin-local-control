@@ -31,7 +31,6 @@ const labels = {
   swing: "Oscilação",
 };
 const featureLabels = {
-  display: "Display",
   sleep: "Sono",
   eco: "Econômico",
   ionizer: "Ionizador",
@@ -61,7 +60,7 @@ function busy(value) {
 function updateControls() {
   document.querySelectorAll("button").forEach((button) => {
     button.disabled = isBusy || button.dataset.available === "false"
-      || (readOnly && button.matches(".command, .mode-button, .feature-button, #apply, #temp-up, #temp-down, #create-timer"));
+      || (readOnly && button.matches(".command, .mode-button, .feature-button, #display-toggle, #apply, #temp-up, #temp-down, #create-timer"));
   });
   document.querySelectorAll("#target-input, #heating-input, #fan-input, #oscillation-input").forEach((input) => {
     input.disabled = isBusy || readOnly;
@@ -166,6 +165,40 @@ function renderFeatures(state) {
   document.querySelector("#features-panel").hidden = !options.childElementCount;
 }
 
+function renderDisplay(state) {
+  const supported = (state.supported_features || []).includes("display")
+    && typeof state.display === "boolean";
+  document.querySelector("#display-control").hidden = !supported;
+  document.querySelector("#display-state").textContent = state.display ? "Aceso" : "Apagado";
+  document.querySelector("#display-toggle").textContent = state.display ? "Apagar visor" : "Acender visor";
+  const feedback = document.querySelector("#display-feedback");
+  feedback.hidden = true;
+  feedback.textContent = "";
+}
+
+async function toggleDisplay() {
+  if (isBusy || readOnly || !selectedDeviceId || typeof currentState?.display !== "boolean") return;
+  const value = !currentState.display;
+  const feedback = document.querySelector("#display-feedback");
+  feedback.hidden = true;
+  document.querySelector("#display-state").textContent = value ? "Acendendo…" : "Apagando…";
+  busy(true);
+  try {
+    const result = await request("/api/cloud/feature", {
+      method: "POST",
+      body: JSON.stringify({ device_id: selectedDeviceId, feature: "display", value }),
+    });
+    currentState.display = result.after.display;
+    renderDisplay(currentState);
+  } catch (error) {
+    renderDisplay(currentState);
+    feedback.textContent = error.message;
+    feedback.hidden = false;
+  } finally {
+    busy(false);
+  }
+}
+
 function renderDeviceCards() {
   const list = document.querySelector("#device-list");
   list.replaceChildren();
@@ -267,13 +300,19 @@ function renderSelected() {
   document.querySelector("#heating-control").hidden = !Number.isFinite(state.heating_temperature);
   renderClimate(state);
   document.querySelector("#fan").textContent = labels[state.fan_mode] || state.fan_mode || "—";
+  document.querySelector("#reading-target").textContent =
+    Number.isFinite(temperature) ? `${temperature.toLocaleString("pt-BR")} °C` : "Não informado";
+  document.querySelector("#reading-mode").textContent = labels[state.mode] || state.mode || "—";
+  document.querySelector("#oscillation-reading").hidden = !state.oscillation;
+  document.querySelector("#reading-oscillation").textContent =
+    labels[state.oscillation] || state.oscillation || "—";
   document.querySelector("#room-temperature").textContent =
     state.room_temperature == null ? "Não informado" : `${state.room_temperature} °C`;
   const sourceLabel = state.source === "smartthings" ? "Nuvem Samsung" : "Nuvem Elgin";
   document.querySelector("#source").textContent = sourceLabel;
-  document.querySelector("#provider-label").textContent = sourceLabel;
   document.querySelector("#last-update").textContent =
     `Atualizado às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+  renderDisplay(state);
   renderFeatures(state);
   updateControls();
   setConnected(true);
@@ -562,6 +601,7 @@ passwordInput.addEventListener("keydown", (event) => {
 document.querySelector("#temp-down").addEventListener("click", () => changeTemperature(-0.5));
 document.querySelector("#temp-up").addEventListener("click", () => changeTemperature(0.5));
 document.querySelector("#refresh").addEventListener("click", refresh);
+document.querySelector("#display-toggle").addEventListener("click", toggleDisplay);
 document.querySelector("#header-refresh").addEventListener("click", refresh);
 document.querySelector("#create-timer").addEventListener("click", createTimer);
 document.querySelector("#apply").addEventListener("click", async () => {

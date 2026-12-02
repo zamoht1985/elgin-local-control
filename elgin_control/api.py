@@ -591,26 +591,31 @@ async def cloud_light_level(request: LightLevelRequest) -> dict[str, object]:
 async def cloud_feature(request: FeatureRequest) -> dict[str, object]:
     if settings.read_only:
         raise HTTPException(status_code=403, detail="server is in read-only mode")
-    if _is_smartthings(request.device_id):
+    is_smartthings = _is_smartthings(request.device_id)
+    if is_smartthings and request.feature != "display":
         raise HTTPException(
             status_code=422,
             detail="Este recurso avançado ainda não está disponível para o aparelho Samsung",
         )
-    from .cloud import AuxCloudClient, AuxCloudError
-
-    username, password = require_cloud_credentials()
     try:
         async with write_lock:
-            result = await AuxCloudClient(settings.cloud_region).set_feature_confirmed(
-                username,
-                password,
-                endpoint_id=request.device_id,
-                feature=request.feature,
-                value=request.value,
-            )
+            if is_smartthings:
+                result = await _smartthings_client().set_display_confirmed(
+                    request.device_id.removeprefix("smartthings:"), request.value,
+                )
+            else:
+                from .cloud import AuxCloudClient
+
+                username, password = require_cloud_credentials()
+                result = await AuxCloudClient(settings.cloud_region).set_feature_confirmed(
+                    username, password, endpoint_id=request.device_id,
+                    feature=request.feature, value=request.value,
+                )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except AuxCloudError as exc:
+    except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not result["confirmed"]:
         raise HTTPException(status_code=504, detail="device did not confirm requested feature")
@@ -618,7 +623,9 @@ async def cloud_feature(request: FeatureRequest) -> dict[str, object]:
         request.device_id,
         result["device"]["name"],
         "command",
-        f"{request.feature} {'ativado' if request.value else 'desativado'}",
+        ("Visor aceso" if request.value else "Visor apagado")
+        if request.feature == "display"
+        else f"{request.feature} {'ativado' if request.value else 'desativado'}",
         {"feature": request.feature, "value": request.value},
     )
     return result

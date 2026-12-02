@@ -11,6 +11,7 @@ import aiohttp
 
 API_BASE_URL = "https://api.smartthings.com/v1"
 DEVICE_PREFIX = "smartthings:"
+AC_DISPLAY_CAPABILITY = "samsungce.airConditionerLighting"
 MODE_ALIASES = {"fanOnly": "fan"}
 FAN_ALIASES = {"quiet": "mute"}
 MODE_CONTROLS = {
@@ -194,12 +195,15 @@ class SmartThingsClient:
         heating_unit = _unit(status, "thermostatHeatingSetpoint", "heatingSetpoint")
         room = _attribute(status, "temperatureMeasurement", "temperature")
         room_unit = _unit(status, "temperatureMeasurement", "temperature")
+        lighting = _attribute(status, AC_DISPLAY_CAPABILITY, "lighting")
+        display = lighting == "on" if lighting in ("on", "off") else None
         state = {
             "power": _power(status),
             "target_temperature": _celsius(target, target_unit),
             "heating_temperature": _celsius(heating, heating_unit),
             "room_temperature": _celsius(room, room_unit),
-            "supported_features": [],
+            "display": display,
+            "supported_features": ["display"] if display is not None else [],
             "raw_state": status,
             "source": "smartthings",
             "category": "air_conditioner",
@@ -289,6 +293,29 @@ class SmartThingsClient:
         )
         return {
             "device": device.public_dict(), "requested_power": value,
+            "before": before, "after": after, "confirmed": confirmed,
+        }
+
+    async def set_display_confirmed(self, device_id: str, value: bool) -> dict[str, Any]:
+        device = await self._device(device_id)
+        if device.category != "air_conditioner":
+            raise ValueError("O controle do visor requer um ar-condicionado.")
+        before = self.normalize_ac_state(await self.get_device_status(device_id))
+        if before["display"] is None:
+            raise ValueError("O SmartThings não informou o estado do visor deste aparelho.")
+        if before["display"] is value:
+            after, confirmed = before, True
+        else:
+            await self._commands(device_id, [{
+                "component": "main",
+                "capability": AC_DISPLAY_CAPABILITY,
+                "command": "on" if value else "off",
+            }])
+            after, confirmed = await self._confirmed_state(
+                device, lambda state: state.get("display") is value,
+            )
+        return {
+            "device": device.public_dict(), "feature": "display", "requested_value": value,
             "before": before, "after": after, "confirmed": confirmed,
         }
 

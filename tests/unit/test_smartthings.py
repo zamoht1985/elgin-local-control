@@ -41,6 +41,38 @@ def test_normalize_samsung_air_conditioner_state() -> None:
     assert state["supported_modes"] == ["cool", "dry", "fan"]
     assert state["supported_fan_modes"] == ["auto", "mute", "windFree"]
     assert state["source"] == "smartthings"
+    assert state["display"] is None
+
+
+@pytest.mark.parametrize(("before", "desired", "command"), [
+    ("on", False, "off"), ("off", True, "on"),
+])
+def test_samsung_display_uses_its_own_capability(monkeypatch, before, desired, command) -> None:
+    client = SmartThingsClient("test")
+    device = SmartThingsDevice("ac", "Ar", None, "air_conditioner", set(), {})
+    status = _status()
+    status["components"]["main"]["samsungce.airConditionerLighting"] = {
+        "lighting": {"value": before},
+    }
+    state = client.normalize_ac_state(status)
+    assert state["supported_features"] == ["display"]
+    assert state["display"] is not desired
+    monkeypatch.setattr(client, "_device", AsyncMock(return_value=device))
+    monkeypatch.setattr(client, "get_device_status", AsyncMock(return_value=status))
+    monkeypatch.setattr(client, "_commands", AsyncMock())
+    monkeypatch.setattr(client, "_confirmed_state", AsyncMock(
+        return_value=({**state, "display": desired}, True)
+    ))
+
+    result = asyncio.run(client.set_display_confirmed("ac", desired))
+
+    client._commands.assert_awaited_once_with("ac", [{
+        "component": "main", "capability": "samsungce.airConditionerLighting", "command": command,
+    }])
+    predicate = client._confirmed_state.await_args.args[1]
+    assert predicate(result["after"])
+    assert not predicate(state)
+    assert result["confirmed"] is True
 
 
 def test_confirmed_samsung_commands_use_reported_modes_and_capabilities(monkeypatch) -> None:

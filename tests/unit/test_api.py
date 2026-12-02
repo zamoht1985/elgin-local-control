@@ -45,6 +45,14 @@ def test_dashboard_script_is_served() -> None:
     assert 'querySelector("#header-refresh").addEventListener("click", refresh)' in response.text
 
 
+def test_equipment_readings_share_the_refresh_panel_before_timer_and_history() -> None:
+    page = TestClient(app).get("/").text
+    readings = page[page.index('aria-labelledby="reading-title"'):].split("</section>", 1)[0]
+    for element_id in ("refresh", "room-temperature", "reading-target", "reading-mode", "fan", "source"):
+        assert f'id="{element_id}"' in readings
+    assert page.index('id="reading-title"') < page.index('id="create-timer"') < page.index('id="history-list"')
+
+
 def test_lights_page_and_script_are_served() -> None:
     client = TestClient(app)
     page = client.get("/lights")
@@ -212,6 +220,32 @@ def test_feature_endpoint_rejects_unknown_feature(monkeypatch) -> None:
         json={"device_id": "device-1", "feature": "unknown", "value": True},
     )
     assert response.status_code == 422
+
+
+def test_samsung_display_route_dispatches_and_records_confirmation(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import elgin_control.api as api_module
+
+    store = ActivityStore(tmp_path / "events.db")
+    monkeypatch.setattr(api_module, "activity_store", store)
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "read_only", False)
+    provider = AsyncMock(return_value={
+        "device": {"name": "Ar Samsung"}, "after": {"display": False}, "confirmed": True,
+    })
+    monkeypatch.setattr(api_module, "_smartthings_client", lambda: SimpleNamespace(
+        set_display_confirmed=provider,
+    ))
+    response = TestClient(app).post(
+        "/api/cloud/feature", headers={"Authorization": "Bearer test-secret"},
+        json={"device_id": "smartthings:ac", "feature": "display", "value": False},
+    )
+
+    assert response.status_code == 200
+    provider.assert_awaited_once_with("ac", False)
+    assert store.list_events("smartthings:ac")[0]["summary"] == "Visor apagado"
 
 
 def test_light_level_requires_auth_and_records_only_confirmed_changes(monkeypatch, tmp_path) -> None:
