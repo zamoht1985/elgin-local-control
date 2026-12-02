@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+ALWAYSDATA_ORIGIN = "https://controlecasa.alwaysdata.net"
 
 def _bool_env(name: str, default: bool) -> bool:
     value = os.getenv(name)
@@ -34,6 +35,7 @@ class Settings:
     bind: str = "0.0.0.0"
     port: int = 8000
     probe_timeout: float = 3.0
+    public_origin: str = ALWAYSDATA_ORIGIN
     diagnostic_targets: tuple[str, ...] = ()
     cloud_region: str = "usa"
     cloud_username: str | None = None
@@ -55,6 +57,7 @@ class Settings:
             bind=os.getenv("ELGIN_BIND", "0.0.0.0"),
             port=int(os.getenv("ELGIN_PORT", "8000")),
             probe_timeout=float(os.getenv("ELGIN_PROBE_TIMEOUT", "3")),
+            public_origin=os.getenv("ELGIN_PUBLIC_ORIGIN", ALWAYSDATA_ORIGIN).strip().rstrip("/"),
             diagnostic_targets=tuple(
                 value.strip()
                 for value in os.getenv("ELGIN_DIAGNOSTIC_TARGETS", "").split(",")

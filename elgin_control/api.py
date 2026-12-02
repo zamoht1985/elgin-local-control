@@ -77,19 +77,23 @@ LAN_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
 
 
 def _same_origin(request: Request) -> bool:
+    if request.headers.get("sec-fetch-site") in {"same-site", "cross-site"}:
+        return False
     origin = request.headers.get("origin")
     if origin is None:
-        return request.headers.get("sec-fetch-site") not in {"same-site", "cross-site"}
+        return True
     try:
         parsed = urlsplit(origin)
     except ValueError:
         return False
-    # The hosting proxy can terminate TLS before forwarding to Uvicorn.
-    return (
-        parsed.scheme in {"http", "https"}
-        and parsed.netloc.lower() == request.headers.get("host", "").lower()
-        and not (parsed.path or parsed.query or parsed.fragment)
-        and (parsed.scheme == "https" or request.url.scheme == "http")
+    if not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
+        return False
+    # A reverse proxy can replace Host and terminate TLS. Use the configured
+    # public origin for that case instead of trusting forwarded headers.
+    if parsed.scheme == "https" and origin.lower() == settings.public_origin.lower():
+        return True
+    return parsed.netloc.lower() == request.headers.get("host", "").lower() and (
+        parsed.scheme == "https" or (parsed.scheme == "http" and request.url.scheme == "http")
     )
 
 

@@ -202,6 +202,34 @@ def test_browser_guards_and_password_validation(monkeypatch) -> None:
     assert client.get("/api/auth/session").json()["authenticated"]
 
 
+def test_power_accepts_public_origin_when_proxy_replaces_host(monkeypatch, tmp_path) -> None:
+    from unittest.mock import AsyncMock
+
+    import elgin_control.api as api_module
+
+    public_origin = "https://panel.example.test"
+    monkeypatch.setattr(settings, "public_origin", public_origin)
+    monkeypatch.setattr(settings, "family_password", "family-password")
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "read_only", False)
+    monkeypatch.setattr(api_module, "activity_store", ActivityStore(tmp_path / "events.db"))
+    provider = AsyncMock(return_value={
+        "device": {"name": "Ar"}, "after": {"power": True}, "confirmed": True,
+    })
+    monkeypatch.setattr(api_module, "_set_power_by_provider", provider)
+    client = TestClient(app, base_url="https://internal-service.test")
+    same_origin = {"Origin": public_origin, "Sec-Fetch-Site": "same-origin"}
+    assert client.post("/api/auth/login", headers=same_origin, json={"password": "family-password"}).status_code == 200
+    path = "/api/cloud/power"
+    command = {"device_id": "ac", "value": True}
+    untrusted = {"Origin": "https://other.test", "X-Forwarded-Host": "other.test"}
+    assert client.post(path, headers=untrusted, json=command).status_code == 403
+    assert client.post(path, headers={**same_origin, "Sec-Fetch-Site": "cross-site"}, json=command).status_code == 403
+    provider.assert_not_awaited()
+    assert client.post(path, headers=same_origin, json=command).status_code == 200
+    provider.assert_awaited_once_with("ac", True)
+
+
 def test_lan_diagnostics_require_an_allowed_private_address(monkeypatch) -> None:
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
