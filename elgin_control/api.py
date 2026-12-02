@@ -23,12 +23,12 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
 from .config import Settings
-from .deployment import installation_id
+from .deployment import installation_id, running_on_alwaysdata, wait_for_deployment
 from .diagnostics import diagnose
 from .history import ActivityStore
 
 settings = Settings.from_env()
-active_installation = installation_id()
+active_installation = installation_id() if running_on_alwaysdata() else None
 activity_store = ActivityStore(settings.data_path)
 timer_tasks: dict[str, asyncio.Task[None]] = {}
 http_session: aiohttp.ClientSession | None = None
@@ -41,15 +41,20 @@ async def lifespan(_: FastAPI):
         connector=aiohttp.TCPConnector(limit=16, limit_per_host=8),
         cookie_jar=aiohttp.DummyCookieJar(),
     )
+    deployment_task = None
     try:
         for timer in activity_store.list_timers(pending_only=True):
             if timer["status"] == "running":
                 _fail_timer(timer, "Execução interrompida. Confira o estado do aparelho.")
             else:
                 _arm_timer(timer)
+        if running_on_alwaysdata():
+            deployment_task = asyncio.create_task(wait_for_deployment(active_installation))
         yield
     finally:
         tasks = list(timer_tasks.values())
+        if deployment_task is not None:
+            tasks.append(deployment_task)
         for task in tasks:
             task.cancel()
         if tasks:

@@ -1,12 +1,21 @@
-"""Identify completed wheel installations and check the running AlwaysData service."""
+"""Identify completed wheel installations and reload on AlwaysData."""
 
 from __future__ import annotations
 
-import json
+import asyncio
+import logging
+import os
+import signal
+import sys
 import sysconfig
 from hashlib import sha256
 from pathlib import Path
-from urllib.request import ProxyHandler, build_opener
+
+ALWAYSDATA_VENV = Path("/home/controlecasa/elgin-local-control/.venv")
+
+
+def running_on_alwaysdata() -> bool:
+    return Path(sys.prefix) == ALWAYSDATA_VENV
 
 
 def installation_id() -> str | None:
@@ -23,22 +32,17 @@ def installation_id() -> str | None:
     return None
 
 
-def alwaysdata_service_is_current() -> bool:
-    installed = installation_id()
-    if installed is None:
-        # pip may have removed the previous record but not completed the install.
-        return True
-
-    opener = build_opener(ProxyHandler({}))
-    try:
-        with opener.open("http://[::1]:8300/api/health", timeout=3) as response:
-            running = json.load(response)
-    except (OSError, ValueError):
-        return False
-    return isinstance(running, dict) and (
-        running.get("status") == "ok" and running.get("deployment") == installed
-    )
-
-
-if __name__ == "__main__":
-    raise SystemExit(0 if alwaysdata_service_is_current() else 1)
+async def wait_for_deployment(active_installation: str | None) -> None:
+    logger = logging.getLogger(__name__)
+    while True:
+        await asyncio.sleep(10)
+        try:
+            installed = await asyncio.to_thread(installation_id)
+        except OSError:
+            logger.warning("Unable to check the installed release", exc_info=True)
+            continue
+        # pip removes the old record before the new wheel is fully installed.
+        if installed is not None and installed != active_installation:
+            logger.info("New installation detected. Restarting under the AlwaysData supervisor.")
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
