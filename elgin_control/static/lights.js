@@ -4,6 +4,7 @@ const settings = document.querySelector("#settings");
 let lights = [];
 let selected = null;
 let busy = false;
+let readOnly = false;
 const pendingIds = new Set();
 
 async function request(path, options = {}) {
@@ -29,6 +30,9 @@ function show(text, error = false) {
 function setBusy(value) {
   busy = value;
   document.querySelectorAll("button").forEach((button) => { button.disabled = value; });
+  document.querySelector("#create-timer").disabled = busy || readOnly;
+  document.querySelector("#apply-light-level").disabled = busy || readOnly;
+  document.querySelector("#light-level").disabled = busy || readOnly;
   if (!value) render();
 }
 
@@ -39,8 +43,8 @@ function render() {
   document.querySelector("#count").textContent = `${lights.length} ${lights.length === 1 ? "luz" : "luzes"}`;
   document.querySelector("#summary-title").textContent = `${on} ${on === 1 ? "luz acesa" : "luzes acesas"}`;
   document.querySelector("#summary-detail").textContent = `${available.length} de ${lights.length} disponíveis`;
-  document.querySelector("#all-on").disabled = busy || pendingIds.size > 0 || !available.some((item) => !item.state.power);
-  document.querySelector("#all-off").disabled = busy || pendingIds.size > 0 || !available.some((item) => item.state.power);
+  document.querySelector("#all-on").disabled = readOnly || busy || pendingIds.size > 0 || !available.some((item) => item.state.power === false);
+  document.querySelector("#all-off").disabled = readOnly || busy || pendingIds.size > 0 || !available.some((item) => item.state.power === true);
   if (!lights.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
@@ -67,10 +71,11 @@ function render() {
     state.className = "light-state";
     state.textContent = isPending
       ? "Atualizando…"
-      : (item.state ? (isOn ? "Acesa" : "Apagada") : "Indisponível");
+      : (item.state?.power != null ? (isOn ? "Acesa" : "Apagada") : "Indisponível");
+    if (!isPending && isOn && item.state.level != null) state.textContent += ` · ${item.state.level}%`;
     toggle.className = `switch${isOn ? " on" : ""}`;
     toggle.type = "button";
-    toggle.disabled = busy || isPending || !item.state;
+    toggle.disabled = readOnly || busy || isPending || item.state?.power == null;
     toggle.setAttribute("role", "switch");
     toggle.setAttribute("aria-checked", String(isOn));
     toggle.setAttribute("aria-label", `${isOn ? "Apagar" : "Acender"} ${item.device.name}`);
@@ -88,11 +93,18 @@ function render() {
 }
 
 async function refresh(silent = false) {
-  if (busy) return;
+  if (busy || pendingIds.size) return;
   setBusy(true);
   if (!silent) show("Atualizando luzes…");
   try {
     const body = await request("/api/cloud/state");
+    readOnly = body.read_only === true;
+    const notice = document.querySelector("#light-notice");
+    notice.textContent = [
+      readOnly && "Painel em modo somente leitura.",
+      body.provider_errors?.smartthings && "Integração SmartThings indisponível.",
+    ].filter(Boolean).join(" ");
+    notice.hidden = !notice.textContent;
     lights = (body.devices || []).filter((item) => item.device.category === "light");
     if (!silent) show("Luzes atualizadas.");
   } catch (error) {
@@ -124,7 +136,7 @@ async function setPower(item, value) {
 }
 
 async function setAll(value) {
-  const pending = lights.filter((item) => item.state && item.state.power !== value);
+  const pending = lights.filter((item) => item.state?.power === !value);
   if (!pending.length) return;
   if (!window.confirm(`${value ? "Acender" : "Apagar"} ${pending.length} ${pending.length === 1 ? "luz" : "luzes"}?`)) return;
   setBusy(true);
@@ -155,9 +167,46 @@ async function openSettings(item) {
   document.querySelector("#settings-title").textContent = item.device.name;
   document.querySelector("#settings-status").textContent = `${item.state ? (item.state.power ? "Acesa" : "Apagada") : "Indisponível"} · SmartThings`;
   document.querySelector("#alias").value = item.device.name;
+  renderLevel(item.state);
+  document.querySelector("#level-message").textContent = "";
   settings.hidden = false;
   document.body.style.overflow = "hidden";
   await loadDetails();
+}
+
+function renderLevel(state) {
+  document.querySelector("#level-control").hidden = !state?.supported_features?.includes("level");
+  document.querySelector("#light-level").value = state?.power === false ? 0 : state?.level ?? "";
+}
+
+async function applyLevel() {
+  if (busy || readOnly || !selected) return;
+  const item = selected;
+  const status = document.querySelector("#level-message");
+  const value = document.querySelector("#light-level").valueAsNumber;
+  if (!Number.isInteger(value) || value < 0 || value > 100) {
+    status.textContent = "Informe um nível inteiro de 0 a 100%.";
+    return;
+  }
+  setBusy(true);
+  status.textContent = "Ajustando brilho…";
+  try {
+    const result = await request("/api/cloud/light-level", {
+      method: "POST",
+      body: JSON.stringify({ device_id: item.device.endpoint_id, value }),
+    });
+    item.state = result.after;
+    if (selected === item) {
+      renderLevel(item.state);
+      document.querySelector("#settings-status").textContent = `${item.state.power ? "Acesa" : "Apagada"} · SmartThings`;
+      status.textContent = "Brilho confirmado.";
+      await loadDetails();
+    }
+  } catch (error) {
+    if (selected === item) status.textContent = error.message;
+  } finally {
+    setBusy(false);
+  }
 }
 
 function closeSettings() {
@@ -258,6 +307,7 @@ document.querySelector("#all-off").addEventListener("click", () => setAll(false)
 document.querySelector("#close-settings").addEventListener("click", closeSettings);
 document.querySelector("#save-alias").addEventListener("click", saveAlias);
 document.querySelector("#create-timer").addEventListener("click", createTimer);
+document.querySelector("#apply-light-level").addEventListener("click", applyLevel);
 settings.addEventListener("click", (event) => { if (event.target === settings) closeSettings(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !settings.hidden) closeSettings(); });
 

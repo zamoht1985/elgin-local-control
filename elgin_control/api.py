@@ -116,20 +116,33 @@ class LoginRequest(BaseModel):
 class ClimateRequest(BaseModel):
     device_id: Annotated[str, Field(min_length=1, max_length=128)]
     temperature: Annotated[float | None, Field(ge=16, le=32, multiple_of=0.5)] = None
-    mode: Literal["cool", "heat", "dry", "fan", "auto"] | None = None
-    fan: Literal["auto", "low", "medium", "high", "turbo", "mute", "windFree"] | None = None
+    heating_temperature: Annotated[float | None, Field(ge=16, le=32, multiple_of=0.5)] = None
+    mode: Annotated[str | None, Field(min_length=1, max_length=64)] = None
+    fan: Annotated[str | None, Field(min_length=1, max_length=64)] = None
+    oscillation: Annotated[str | None, Field(min_length=1, max_length=64)] = None
 
     @model_validator(mode="after")
     def require_a_change(self) -> "ClimateRequest":
-        if self.temperature is None and self.mode is None and self.fan is None:
+        if all(value is None for value in (
+            self.temperature, self.heating_temperature, self.mode, self.fan, self.oscillation,
+        )):
             raise ValueError("at least one climate value is required")
         return self
 
 
 class FeatureRequest(BaseModel):
     device_id: Annotated[str, Field(min_length=1, max_length=128)]
-    feature: Literal["display", "sleep", "eco", "ionizer", "mildew"]
+    feature: Literal[
+        "display", "sleep", "eco", "ionizer", "mildew", "self_clean",
+        "vertical_swing", "horizontal_swing", "auxiliary_heat", "child_lock",
+        "comfortable_wind",
+    ]
     value: bool
+
+
+class LightLevelRequest(BaseModel):
+    device_id: Annotated[str, Field(min_length=1, max_length=128)]
+    value: Annotated[int, Field(ge=0, le=100, strict=True)]
 
 
 class TimerRequest(BaseModel):
@@ -466,7 +479,10 @@ async def cloud_state() -> dict[str, object]:
             activity_store.observe_state(
                 item["device"]["endpoint_id"], item["device"]["name"], item["state"]
             )
-    return {"login": "ok", "devices": devices, "provider_errors": errors}
+    return {
+        "login": "ok", "devices": devices, "provider_errors": errors,
+        "read_only": settings.read_only,
+    }
 
 
 @app.put("/api/devices/{device_id:path}/preferences", dependencies=[Depends(require_api_token)])
@@ -484,6 +500,8 @@ async def cloud_power(request: PowerRequest) -> dict[str, object]:
     try:
         async with write_lock:
             result = await _set_power_by_provider(request.device_id, request.value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not result["confirmed"]:
@@ -512,8 +530,13 @@ async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
                 result = await _smartthings_client().set_climate_confirmed(
                     request.device_id.removeprefix("smartthings:"),
                     temperature=request.temperature, mode=request.mode, fan=request.fan,
+                    oscillation=request.oscillation, heating_temperature=request.heating_temperature,
                 )
             else:
+                if request.oscillation is not None:
+                    raise ValueError("Use the AUX vertical and horizontal swing controls")
+                if request.heating_temperature is not None:
+                    raise ValueError("Use the AUX temperature control for both cooling and heating")
                 username, password = require_cloud_credentials()
                 from .cloud import AuxCloudClient
 
@@ -536,6 +559,30 @@ async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
         "command",
         "Ajustes de clima aplicados",
         changes,
+    )
+    return result
+
+
+@app.post("/api/cloud/light-level", dependencies=[Depends(require_api_token)])
+async def cloud_light_level(request: LightLevelRequest) -> dict[str, object]:
+    if settings.read_only:
+        raise HTTPException(status_code=403, detail="server is in read-only mode")
+    if not _is_smartthings(request.device_id):
+        raise HTTPException(status_code=422, detail="level control requires a dimmable light")
+    try:
+        async with write_lock:
+            result = await _smartthings_client().set_level_confirmed(
+                request.device_id.removeprefix("smartthings:"), request.value,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if not result["confirmed"]:
+        raise HTTPException(status_code=504, detail="device did not confirm requested level")
+    activity_store.record_event(
+        request.device_id, result["device"]["name"], "command",
+        f"Brilho ajustado para {request.value}%", {"level": request.value},
     )
     return result
 

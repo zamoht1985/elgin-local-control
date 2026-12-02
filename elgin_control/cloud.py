@@ -52,13 +52,22 @@ AC_STATE_PARAMS = [
     "mldprf",
 ]
 AC_MODE_VALUES = {"cool": 0, "heat": 1, "dry": 2, "fan": 3, "auto": 4}
-AC_FAN_VALUES = {"auto": 0, "low": 1, "medium": 2, "high": 3, "turbo": 4, "mute": 5}
+AC_FAN_VALUES = {
+    "auto": 0, "low": 1, "medium": 2, "high": 3, "turbo": 4, "mute": 5,
+    "mediumLow": 6, "mediumHigh": 7,
+}
 AC_FEATURE_PARAMS = {
     "display": "scrdisp",
     "sleep": "ac_slp",
     "eco": "ecomode",
     "ionizer": "ac_health",
     "mildew": "mldprf",
+    "self_clean": "ac_clean",
+    "vertical_swing": "ac_vdir",
+    "horizontal_swing": "ac_hdir",
+    "auxiliary_heat": "ac_astheat",
+    "child_lock": "childlock",
+    "comfortable_wind": "comfwind",
 }
 
 
@@ -352,7 +361,9 @@ class AuxCloudClient:
         return await self._act_device_params(device, "set", names, encoded)
 
     @staticmethod
-    def normalize_ac_state(params: dict[str, Any]) -> dict[str, Any]:
+    def normalize_ac_state(
+        params: dict[str, Any], product_id: str | None = None
+    ) -> dict[str, Any]:
         mode_names = {value: name for name, value in AC_MODE_VALUES.items()}
         fan_names = {value: name for name, value in AC_FAN_VALUES.items()}
         raw_temp = params.get("temp", params.get("ac_temp"))
@@ -361,27 +372,37 @@ class AuxCloudClient:
         room_temperature = raw_room / 10 if isinstance(raw_room, (int, float)) and raw_room > 100 else raw_room
         raw_mode = params.get("ac_mode", params.get("mode"))
         raw_fan = params.get("ac_mark", params.get("ac_fanspeed", params.get("fanspeed")))
+        raw_power = params.get("pwr", params.get("ac_pwr"))
+        product_code = (product_id or "").lower()[-8:]
+        extended_fan = product_code in {"28620000", "c5510000"}
+        vrv = product_code in {"56ac0000", "a44e0000"}
+        features = {
+            name: bool(params[param])
+            for name, param in AC_FEATURE_PARAMS.items()
+            if params.get(param) in (0, 1) and not (vrv and name == "horizontal_swing")
+        }
         return {
-            "power": bool(params.get("pwr", params.get("ac_pwr", 0))),
+            **{name: features.get(name) for name in AC_FEATURE_PARAMS},
+            "power": bool(raw_power) if raw_power in (0, 1) else None,
             "target_temperature": temperature,
             "room_temperature": room_temperature,
             "mode": mode_names.get(raw_mode, raw_mode),
             "fan_mode": fan_names.get(raw_fan, raw_fan),
-            "display": bool(params.get("scrdisp", 0)),
-            "sleep": bool(params.get("ac_slp", 0)),
-            "turbo": bool(params.get("ac_astheat", 0)),
-            "eco": bool(params.get("ecomode", 0)),
-            "ionizer": bool(params.get("ac_health", 0)),
-            "self_clean": bool(params.get("ac_clean", 0)),
-            "mildew": bool(params.get("mldprf", 0)),
-            "vertical_swing": params.get("ac_vdir"),
-            "horizontal_swing": params.get("ac_hdir"),
+            "turbo": raw_fan == AC_FAN_VALUES["turbo"],
             "raw_state": params,
             "source": "aux_cloud",
             "category": "air_conditioner",
-            "supported_modes": list(AC_MODE_VALUES),
-            "supported_fan_modes": list(AC_FAN_VALUES),
-            "supported_features": list(AC_FEATURE_PARAMS),
+            "supported_modes": [
+                mode for mode in AC_MODE_VALUES
+                if mode != "auto" or not (extended_fan or product_code == "45620000")
+            ] if raw_mode is not None else [],
+            "supported_fan_modes": [
+                fan for fan in AC_FAN_VALUES
+                if (fan in {"low", "medium", "high"} if vrv else (
+                    extended_fan or fan not in {"mediumLow", "mediumHigh"}
+                ))
+            ] if raw_fan is not None else [],
+            "supported_features": list(features),
         }
 
     async def read_all_states(self, username: str, password: str) -> dict[str, Any]:
@@ -392,7 +413,7 @@ class AuxCloudClient:
             try:
                 params = await self.get_device_params(device)
                 results.append(
-                    {"device": device.public_dict(), "state": self.normalize_ac_state(params)}
+                    {"device": device.public_dict(), "state": self.normalize_ac_state(params, device.product_id)}
                 )
             except (AuxCloudError, aiohttp.ClientError, TimeoutError) as exc:
                 results.append(
@@ -441,14 +462,16 @@ class AuxCloudClient:
         await self.login(username, password)
         device = self._select_device(await self._list_account_devices(), endpoint_id)
         before_params = await self.get_device_params(device)
-        before = self.normalize_ac_state(before_params)
+        before = self.normalize_ac_state(before_params, device.product_id)
+        if before["power"] is None:
+            raise ValueError("power control is unavailable on this device")
         await self.set_device_params(device, {"pwr": 1 if value else 0})
         # The cloud/device path is asynchronous; allow it to settle before confirmation.
         import asyncio
 
         await asyncio.sleep(1.5)
         after_params = await self.get_device_params(device)
-        after = self.normalize_ac_state(after_params)
+        after = self.normalize_ac_state(after_params, device.product_id)
         confirmed = after["power"] is value
         return {
             "device": device.public_dict(),
@@ -487,14 +510,18 @@ class AuxCloudClient:
         await self.login(username, password)
         device = self._select_device(await self._list_account_devices(), endpoint_id)
         before = self.normalize_ac_state(
-            await self.get_device_params(device)
+            await self.get_device_params(device), device.product_id
         )
+        if mode is not None and mode not in before["supported_modes"]:
+            raise ValueError(f"AUX mode is unavailable on this device: {mode}")
+        if fan is not None and fan not in before["supported_fan_modes"]:
+            raise ValueError(f"AUX fan mode is unavailable on this device: {fan}")
         await self.set_device_params(device, requested)
         import asyncio
 
         await asyncio.sleep(1.5)
         after = self.normalize_ac_state(
-            await self.get_device_params(device)
+            await self.get_device_params(device), device.product_id
         )
         checks: list[bool] = []
         if temperature is not None:
@@ -525,14 +552,16 @@ class AuxCloudClient:
             raise ValueError(f"unsupported feature: {feature}")
         await self.login(username, password)
         device = self._select_device(await self._list_account_devices(), endpoint_id)
-        before = self.normalize_ac_state(await self.get_device_params(device))
+        before = self.normalize_ac_state(await self.get_device_params(device), device.product_id)
+        if feature not in before["supported_features"]:
+            raise ValueError(f"AUX feature is unavailable on this device: {feature}")
         await self.set_device_params(
             device, {AC_FEATURE_PARAMS[feature]: 1 if value else 0}
         )
         import asyncio
 
         await asyncio.sleep(1.5)
-        after = self.normalize_ac_state(await self.get_device_params(device))
+        after = self.normalize_ac_state(await self.get_device_params(device), device.product_id)
         return {
             "device": device.public_dict(),
             "feature": feature,

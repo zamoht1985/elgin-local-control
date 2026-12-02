@@ -154,14 +154,23 @@ class ActivityStore:
             for key in (
                 "power",
                 "target_temperature",
+                "heating_temperature",
                 "room_temperature",
                 "mode",
                 "fan_mode",
+                "oscillation",
+                "level",
                 "display",
                 "sleep",
                 "eco",
                 "ionizer",
                 "mildew",
+                "self_clean",
+                "vertical_swing",
+                "horizontal_swing",
+                "auxiliary_heat",
+                "child_lock",
+                "comfortable_wind",
             )
         }
         with self._lock, self._connect() as connection:
@@ -196,12 +205,12 @@ class ActivityStore:
             if previous.get(key) != value
         }
         if changes:
-            if "power" in changes:
+            if "power" in changes and tracked["power"] is not None:
                 if state.get("category") == "light":
                     summary = "Luz ligada" if tracked["power"] else "Luz desligada"
                 else:
                     summary = "Aparelho ligado" if tracked["power"] else "Aparelho desligado"
-            elif "target_temperature" in changes:
+            elif "target_temperature" in changes and tracked["target_temperature"] is not None:
                 summary = f"Temperatura alterada para {tracked['target_temperature']} °C"
             else:
                 summary = "Estado do aparelho alterado"

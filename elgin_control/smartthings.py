@@ -11,6 +11,13 @@ import aiohttp
 
 API_BASE_URL = "https://api.smartthings.com/v1"
 DEVICE_PREFIX = "smartthings:"
+MODE_ALIASES = {"fanOnly": "fan"}
+FAN_ALIASES = {"quiet": "mute"}
+MODE_CONTROLS = {
+    "mode": ("airConditionerMode", "airConditionerMode", "AcModes", "setAirConditionerMode", MODE_ALIASES),
+    "fan_mode": ("airConditionerFanMode", "fanMode", "AcFanModes", "setFanMode", FAN_ALIASES),
+    "oscillation": ("fanOscillationMode", "fanOscillationMode", "FanOscillationModes", "setFanOscillationMode", {}),
+}
 
 
 class SmartThingsError(RuntimeError):
@@ -51,10 +58,32 @@ def _unit(status: dict[str, Any], capability: str, attribute: str) -> str | None
     return value.get("unit") if isinstance(value, dict) else None
 
 
-def _as_list(value: Any) -> list[str]:
-    if isinstance(value, list):
-        return [str(item) for item in value]
-    return []
+def _power(status: dict[str, Any]) -> bool | None:
+    value = _attribute(status, "switch", "switch")
+    return {"on": True, "off": False}.get(value) if isinstance(value, str) else None
+
+
+def _mode_options(
+    status: dict[str, Any], control: str
+) -> tuple[dict[str, str], list[str]]:
+    capability, attribute, suffix, _, aliases = MODE_CONTROLS[control]
+    available = _attribute(status, capability, f"available{suffix}")
+    supported = _attribute(status, capability, f"supported{suffix}")
+    current = _attribute(status, capability, attribute)
+    options: dict[str, str] = {}
+    for values in (supported, available):
+        if isinstance(values, list):
+            for value in values:
+                if isinstance(value, str) and value:
+                    options.setdefault(aliases.get(value, value), value)
+    if not options and isinstance(current, str) and current:
+        options[aliases.get(current, current)] = current
+    if not isinstance(available, list):
+        return options, list(options)
+    return options, [
+        aliases.get(value, value) for value in available
+        if isinstance(value, str) and value
+    ]
 
 
 def _celsius(value: Any, unit: str | None) -> Any:
@@ -159,43 +188,35 @@ class SmartThingsClient:
 
     @staticmethod
     def normalize_ac_state(status: dict[str, Any]) -> dict[str, Any]:
-        mode = _attribute(status, "airConditionerMode", "airConditionerMode")
-        fan = _attribute(status, "airConditionerFanMode", "fanMode")
-        mode_names = {"fanOnly": "fan", "aIComfort": "auto"}
-        fan_names = {"quiet": "mute"}
-        supported_modes = (
-            _as_list(_attribute(status, "airConditionerMode", "supportedAcModes"))
-            or _as_list(_attribute(status, "airConditionerMode", "availableAcModes"))
-            or ["cool", "dry", "fanOnly", "auto"]
-        )
-        supported_fans = (
-            _as_list(_attribute(status, "airConditionerFanMode", "supportedAcFanModes"))
-            or _as_list(_attribute(status, "airConditionerFanMode", "availableAcFanModes"))
-            or ["auto", "low", "medium", "high"]
-        )
         target = _attribute(status, "thermostatCoolingSetpoint", "coolingSetpoint")
         target_unit = _unit(status, "thermostatCoolingSetpoint", "coolingSetpoint")
+        heating = _attribute(status, "thermostatHeatingSetpoint", "heatingSetpoint")
+        heating_unit = _unit(status, "thermostatHeatingSetpoint", "heatingSetpoint")
         room = _attribute(status, "temperatureMeasurement", "temperature")
         room_unit = _unit(status, "temperatureMeasurement", "temperature")
-        return {
-            "power": _attribute(status, "switch", "switch") == "on",
+        state = {
+            "power": _power(status),
             "target_temperature": _celsius(target, target_unit),
+            "heating_temperature": _celsius(heating, heating_unit),
             "room_temperature": _celsius(room, room_unit),
-            "mode": mode_names.get(mode, mode),
-            "fan_mode": fan_names.get(fan, fan),
-            "supported_modes": [mode_names.get(item, item) for item in supported_modes],
-            "supported_fan_modes": [fan_names.get(item, item) for item in supported_fans],
             "supported_features": [],
             "raw_state": status,
             "source": "smartthings",
             "category": "air_conditioner",
         }
+        for control, (capability, attribute, _, _, aliases) in MODE_CONTROLS.items():
+            current = _attribute(status, capability, attribute)
+            options, available = _mode_options(status, control)
+            state[control] = aliases.get(current, current) if isinstance(current, str) else None
+            state[f"supported_{control}s"] = list(options)
+            state[f"available_{control}s"] = available
+        return state
 
     @staticmethod
     def normalize_switch_state(status: dict[str, Any]) -> dict[str, Any]:
         level = _attribute(status, "switchLevel", "level")
         return {
-            "power": _attribute(status, "switch", "switch") == "on",
+            "power": _power(status),
             "level": level if isinstance(level, (int, float)) else None,
             "source": "smartthings",
             "category": "light",
@@ -257,6 +278,8 @@ class SmartThingsClient:
         before = self.normalize_device_state(
             device, await self.get_device_status(device_id)
         )
+        if before["power"] is None:
+            raise ValueError("power control is unavailable on this device")
         await self._commands(
             device_id,
             [{"component": "main", "capability": "switch", "command": "on" if value else "off"}],
@@ -269,39 +292,84 @@ class SmartThingsClient:
             "before": before, "after": after, "confirmed": confirmed,
         }
 
+    async def set_level_confirmed(self, device_id: str, value: int) -> dict[str, Any]:
+        device = await self._device(device_id)
+        if device.category != "light":
+            raise ValueError("level control requires a dimmable light")
+        before = self.normalize_switch_state(await self.get_device_status(device_id))
+        if "level" not in before["supported_features"]:
+            raise ValueError("level control requires a dimmable light")
+        await self._commands(device_id, [{
+            "component": "main", "capability": "switchLevel",
+            "command": "setLevel", "arguments": [value],
+        }])
+        after, confirmed = await self._confirmed_state(
+            device,
+            lambda state: (
+                state["level"] == value and state["power"] is True
+                if value else state["power"] is False
+            ),
+        )
+        return {"device": device.public_dict(), "before": before, "after": after, "confirmed": confirmed}
+
     async def set_climate_confirmed(
         self,
         device_id: str,
         *,
         temperature: float | None = None,
+        heating_temperature: float | None = None,
         mode: str | None = None,
         fan: str | None = None,
+        oscillation: str | None = None,
     ) -> dict[str, Any]:
         device = await self._device(device_id)
         if device.category != "air_conditioner":
             raise SmartThingsError("climate commands require an air conditioner")
-        before = self.normalize_ac_state(await self.get_device_status(device_id))
+        status = await self.get_device_status(device_id)
+        before = self.normalize_ac_state(status)
         commands: list[dict[str, Any]] = []
-        if temperature is not None:
-            commands.append({"component": "main", "capability": "thermostatCoolingSetpoint", "command": "setCoolingSetpoint", "arguments": [temperature]})
-        if mode is not None:
-            commands.append({"component": "main", "capability": "airConditionerMode", "command": "setAirConditionerMode", "arguments": [{"fan": "fanOnly"}.get(mode, mode)]})
-        if fan is not None:
-            commands.append({"component": "main", "capability": "airConditionerFanMode", "command": "setFanMode", "arguments": [{"mute": "quiet"}.get(fan, fan)]})
+        requested = {"mode": mode, "fan_mode": fan, "oscillation": oscillation}
+        for control, value in requested.items():
+            if value is None:
+                continue
+            capability, _, _, command, aliases = MODE_CONTROLS[control]
+            normalized = aliases.get(value, value)
+            options, available = _mode_options(status, control)
+            if normalized not in available:
+                raise ValueError(f"SmartThings option is unavailable: {value}")
+            commands.append({"component": "main", "capability": capability, "command": command, "arguments": [options[normalized]]})
+            requested[control] = normalized
+        for value, state_field, kind in (
+            (temperature, "target_temperature", "Cooling"),
+            (heating_temperature, "heating_temperature", "Heating"),
+        ):
+            if value is None:
+                continue
+            if before[state_field] is None:
+                raise ValueError(f"{kind} temperature control is unavailable on this device")
+            capability = f"thermostat{kind}Setpoint"
+            unit = _unit(status, capability, f"{kind.lower()}Setpoint")
+            target = round(value * 9 / 5 + 32, 1) if unit and unit.upper() in {"F", "°F"} else value
+            commands.append({
+                "component": "main", "capability": capability,
+                "command": f"set{kind}Setpoint", "arguments": [target],
+            })
+            requested[state_field] = value
         if not commands:
             raise ValueError("at least one climate value is required")
         await self._commands(device_id, commands)
 
         def matches(state: dict[str, Any]) -> bool:
-            return all((
-                temperature is None or state["target_temperature"] == temperature,
-                mode is None or state["mode"] == mode,
-                fan is None or state["fan_mode"] == fan,
-            ))
+            return all(
+                value is None or state[control] == value for control, value in requested.items()
+            )
 
         after, confirmed = await self._confirmed_state(device, matches)
         return {
             "device": device.public_dict(),
-            "requested": {"temperature": temperature, "mode": mode, "fan": fan},
+            "requested": {
+                "temperature": temperature, "heating_temperature": heating_temperature,
+                "mode": mode, "fan": fan, "oscillation": oscillation,
+            },
             "before": before, "after": after, "confirmed": confirmed,
         }

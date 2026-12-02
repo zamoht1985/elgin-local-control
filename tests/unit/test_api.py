@@ -214,6 +214,37 @@ def test_feature_endpoint_rejects_unknown_feature(monkeypatch) -> None:
     assert response.status_code == 422
 
 
+def test_light_level_requires_auth_and_records_only_confirmed_changes(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import elgin_control.api as api_module
+
+    store = ActivityStore(tmp_path / "events.db")
+    monkeypatch.setattr(api_module, "activity_store", store)
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "read_only", False)
+    result = {"device": {"name": "Luz"}, "after": {"level": 45}, "confirmed": False}
+    provider = AsyncMock(return_value=result)
+    monkeypatch.setattr(api_module, "_smartthings_client", lambda: SimpleNamespace(
+        set_level_confirmed=provider,
+    ))
+    client = TestClient(app)
+    path = "/api/cloud/light-level"
+    headers = {"Authorization": "Bearer test-secret"}
+    command = {"device_id": "smartthings:light", "value": 45}
+
+    assert client.post(path, json=command).status_code == 401
+    assert client.post(path, json={**command, "value": 101}, headers=headers).status_code == 422
+    provider.assert_not_awaited()
+    assert client.post(path, json=command, headers=headers).status_code == 504
+    assert store.list_events("smartthings:light") == []
+    result["confirmed"] = True
+    assert client.post(path, json=command, headers=headers).status_code == 200
+    provider.assert_awaited_with("light", 45)
+    assert store.list_events("smartthings:light")[0]["details"] == {"level": 45}
+
+
 def test_timer_can_be_created_listed_and_cancelled(monkeypatch, tmp_path) -> None:
     import elgin_control.api as api_module
 

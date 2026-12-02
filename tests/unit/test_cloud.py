@@ -48,6 +48,20 @@ def test_normalize_supported_feature_state() -> None:
     assert state["mildew"] is True
 
 
+def test_only_reported_aux_features_are_offered() -> None:
+    state = AuxCloudClient.normalize_ac_state(
+        {"ac_mode": 0, "ac_mark": 7, "ac_clean": 0, "ac_vdir": 1, "ac_hdir": None},
+        "28620000",
+    )
+    assert state["supported_features"] == ["self_clean", "vertical_swing"]
+    assert state["self_clean"] is False
+    assert state["horizontal_swing"] is None
+    assert state["power"] is None
+    assert state["fan_mode"] == "mediumHigh"
+    assert "mediumLow" in state["supported_fan_modes"]
+    assert "auto" not in state["supported_modes"]
+
+
 def test_select_device_uses_requested_endpoint() -> None:
     first = CloudDevice("device-1", "Quarto", None, None, {})
     second = CloudDevice("device-2", "Suíte", None, None, {})

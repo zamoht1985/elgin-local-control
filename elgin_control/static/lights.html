@@ -29,10 +29,18 @@
     <div class="section-title"><h2>Interruptores</h2><span id="count">0 luzes</span></div>
     <main class="light-list" id="light-list"></main>
     <p class="message" id="message" role="status" aria-live="polite"></p>
+    <p class="message" id="light-notice" role="status" hidden></p>
   </div>
   <div class="overlay" id="settings" hidden>
     <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="sheet-head"><div><h2 id="settings-title">Configurações</h2><p id="settings-status">—</p></div><button class="close" id="close-settings" aria-label="Fechar">×</button></div>
+      <div class="settings-block" id="level-control" hidden>
+        <h3>Brilho</h3>
+        <label for="light-level">Nível de brilho (%)</label>
+        <input id="light-level" type="number" min="0" max="100" step="1" inputmode="numeric">
+        <button class="action wide" id="apply-light-level" type="button">Aplicar brilho</button>
+        <p id="level-message" role="status" aria-live="polite"></p>
+      </div>
       <div class="settings-block"><h3>Nome no painel</h3><label for="alias">Nome personalizado</label><input id="alias" maxlength="64" placeholder="Nome da luz"><button class="action wide" id="save-alias">Salvar nome</button></div>
       <div class="settings-block"><h3>Timer</h3><div class="field-row"><div><label for="timer-action">Ação</label><select id="timer-action"><option value="off">Apagar</option><option value="on">Acender</option></select></div><div><label for="timer-delay">Daqui a (minutos)</label><input id="timer-delay" type="number" min="1" max="1440" value="30" inputmode="numeric"></div></div><button class="action wide" id="create-timer">Criar timer</button><div class="items" id="timer-list"></div></div>
       <div class="settings-block"><h3>Atividade recente</h3><div class="items" id="history-list"></div></div>

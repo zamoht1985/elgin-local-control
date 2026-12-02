@@ -79,7 +79,8 @@ do cartão selecionado, evitando ambiguidade quando houver mais de um aparelho.
 Depois de selecionar um aparelho, a interface permite:
 
 - ligar/desligar e ajustar temperatura, modo e ventilação;
-- alternar display, sono, econômico, ionizador e antimofo;
+- alternar funções que o Elgin informa ao painel, como display, sono, econômico,
+  ionizador, antimofo, autolimpeza, oscilação e aquecimento auxiliar;
 - criar/cancelar timers de energia de 1 minuto a 24 horas;
 - consultar o histórico de comandos e mudanças observadas nas leituras.
 
@@ -94,6 +95,10 @@ O conector SmartThings lista automaticamente os ares-condicionados Samsung da
 conta e oferece energia, temperatura, modo, ventilação, timer e histórico. Para
 uma validação inicial, configure `SMARTTHINGS_TOKEN` no `.env` local ou em
 **Environment** no Render.
+
+Modos, ventilação e oscilação são apresentados conforme o que o SmartThings
+reporta para cada aparelho. Modelos que informam uma temperatura de aquecimento
+separada recebem um ajuste próprio.
 
 Para acesso continuo, configure a integracao OAuth no Render:
 
@@ -124,7 +129,9 @@ endpoint da aplicação encaminha cada comando ao provedor correto sem colisões
 
 Interruptores eWeLink vinculados ao SmartThings aparecem agrupados em **Luzes**.
 A página de iluminação oferece interruptores individuais, ações para acender ou
-apagar todas, nome personalizado, timers e histórico por dispositivo.
+apagar todas, nome personalizado, timers e histórico por dispositivo. Para as
+luzes que reportam nível de brilho, o ajuste aparece no menu de configurações
+da luz.
 
 Após validar a leitura, um comando de energia exige desativar conscientemente
 `READ_ONLY` e acrescentar a confirmação explícita:

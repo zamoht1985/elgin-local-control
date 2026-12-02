@@ -1,6 +1,9 @@
 import asyncio
+from unittest.mock import AsyncMock
 
-from elgin_control.smartthings import SmartThingsClient
+import pytest
+
+from elgin_control.smartthings import SmartThingsClient, SmartThingsDevice
 
 
 def _status() -> dict:
@@ -38,6 +41,63 @@ def test_normalize_samsung_air_conditioner_state() -> None:
     assert state["supported_modes"] == ["cool", "dry", "fan"]
     assert state["supported_fan_modes"] == ["auto", "mute", "windFree"]
     assert state["source"] == "smartthings"
+
+
+def test_confirmed_samsung_commands_use_reported_modes_and_capabilities(monkeypatch) -> None:
+    client = SmartThingsClient("test")
+    device = SmartThingsDevice("ac", "Ar", None, "air_conditioner", set(), {})
+    status = _status()
+    main = status["components"]["main"]
+    main["airConditionerMode"]["supportedAcModes"]["value"] += ["auto", "aIComfort"]
+    main["airConditionerMode"]["availableAcModes"] = {"value": ["aIComfort", "cool"]}
+    main["fanOscillationMode"] = {
+        "fanOscillationMode": {"value": "vertical"},
+        "supportedFanOscillationModes": {"value": ["vertical", "horizontal"]},
+    }
+    main["thermostatHeatingSetpoint"] = {"heatingSetpoint": {"value": 68, "unit": "F"}}
+    state = client.normalize_ac_state(status)
+    assert state["available_modes"] == ["aIComfort", "cool"]
+    assert "auto" in state["supported_modes"]
+    monkeypatch.setattr(client, "_device", AsyncMock(return_value=device))
+    monkeypatch.setattr(client, "get_device_status", AsyncMock(return_value=status))
+    monkeypatch.setattr(client, "_commands", AsyncMock())
+    monkeypatch.setattr(client, "_confirmed_state", AsyncMock(
+        return_value=({**state, "mode": "aIComfort", "oscillation": "horizontal"}, False)
+    ))
+    with pytest.raises(ValueError, match="unavailable"):
+        asyncio.run(client.set_climate_confirmed("ac", mode="auto"))
+    client._commands.assert_not_awaited()
+    asyncio.run(client.set_climate_confirmed(
+        "ac", mode="aIComfort", oscillation="horizontal", heating_temperature=22,
+    ))
+    commands = client._commands.await_args.args[1]
+    assert [(entry["command"], entry["arguments"]) for entry in commands] == [
+        ("setAirConditionerMode", ["aIComfort"]),
+        ("setFanOscillationMode", ["horizontal"]),
+        ("setHeatingSetpoint", [71.6]),
+    ]
+    predicate = client._confirmed_state.await_args.args[1]
+    assert predicate({**state, "mode": "aIComfort", "oscillation": "horizontal", "heating_temperature": 22})
+    assert not predicate(state)
+
+
+def test_brightness_validates_capability_and_confirms_zero_as_off(monkeypatch) -> None:
+    client = SmartThingsClient("test")
+    device = SmartThingsDevice("lamp", "Luz", None, "light", set(), {})
+    status = {"components": {"main": {"switch": {"switch": {"value": "on"}}}}}
+    monkeypatch.setattr(client, "_device", AsyncMock(return_value=device))
+    monkeypatch.setattr(client, "get_device_status", AsyncMock(return_value=status))
+    monkeypatch.setattr(client, "_commands", AsyncMock())
+    monkeypatch.setattr(client, "_confirmed_state", AsyncMock(return_value=({}, True)))
+    with pytest.raises(ValueError, match="dimmable"):
+        asyncio.run(client.set_level_confirmed("lamp", 0))
+    client._commands.assert_not_awaited()
+    status["components"]["main"]["switchLevel"] = {"level": {"value": 70}}
+    asyncio.run(client.set_level_confirmed("lamp", 0))
+    assert client._commands.await_args.args[1][0]["arguments"] == [0]
+    predicate = client._confirmed_state.await_args.args[1]
+    assert predicate({"level": 70, "power": False})
+    assert not predicate({"level": 0, "power": None})
 
 
 def test_discovery_prefixes_smartthings_device_id() -> None:
