@@ -27,9 +27,27 @@ jobs:
           ssh-controlecasa.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILFC808n0lKFAA1QsutTFWO+pNyuUo7I1FlCqLn60uO2
           EOF
 
-      - name: Deploy current main branch
+      - name: Deploy current main branch and verify activation
+        shell: bash
         run: |
+          health_url=https://controlecasa.alwaysdata.net/api/health
+          previous=$(curl -fsS --max-time 10 -H 'Cache-Control: no-cache' "$health_url" \
+            | jq -r '.deployment // empty') || previous=''
+
           ssh -i ~/.ssh/alwaysdata \
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             controlecasa@ssh-controlecasa.alwaysdata.net deploy
+
+          for attempt in {1..36}; do
+            if current=$(curl -fsS --max-time 5 -H 'Cache-Control: no-cache' "$health_url" \
+                | jq -er 'select(.status == "ok") | .deployment | strings') \
+                && [[ "$current" =~ ^[a-f0-9]{24}$ && "$current" != "$previous" ]]; then
+              echo 'AlwaysData is serving the new installation.'
+              exit 0
+            fi
+            sleep 5
+          done
+
+          echo '::error::The SSH deployment completed, but AlwaysData did not activate a new installation.'
+          exit 1

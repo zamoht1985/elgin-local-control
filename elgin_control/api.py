@@ -23,10 +23,12 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
 from .config import Settings
+from .deployment import installation_id
 from .diagnostics import diagnose
 from .history import ActivityStore
 
 settings = Settings.from_env()
+active_installation = installation_id()
 activity_store = ActivityStore(settings.data_path)
 timer_tasks: dict[str, asyncio.Task[None]] = {}
 http_session: aiohttp.ClientSession | None = None
@@ -399,8 +401,14 @@ async def web_app_manifest() -> Response:
 
 
 @app.get("/api/health")
-async def health() -> dict[str, object]:
-    return {"status": "ok", "version": __version__, "read_only": settings.read_only}
+async def health(response: Response) -> dict[str, object]:
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "status": "ok",
+        "version": __version__,
+        "read_only": settings.read_only,
+        "deployment": active_installation,
+    }
 
 
 @app.get("/api/auth/session")
