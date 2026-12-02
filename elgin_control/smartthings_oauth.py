@@ -139,12 +139,13 @@ class SmartThingsOAuthManager:
                 data=fields,
                 auth=auth,
                 headers={"Accept": "application/json"},
+                allow_redirects=False,
             ) as response:
                 try:
                     data = await response.json(content_type=None)
                 except (ValueError, aiohttp.ContentTypeError):
                     data = None
-                if response.status >= 400 or not isinstance(data, dict):
+                if response.status >= 300 or not isinstance(data, dict):
                     message = data.get("error_description") if isinstance(data, dict) else None
                     raise SmartThingsOAuthError(
                         message or f"SmartThings OAuth HTTP {response.status}"

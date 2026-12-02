@@ -5,6 +5,8 @@ let lights = [];
 let selected = null;
 let busy = false;
 let readOnly = false;
+let stateUnavailable = false;
+let pendingFocusId = null;
 const pendingIds = new Set();
 
 async function request(path, options = {}) {
@@ -18,22 +20,33 @@ async function request(path, options = {}) {
     window.location.href = "/";
     throw new Error("Sua sessão expirou.");
   }
-  if (!response.ok) throw new Error(body.detail || `Erro HTTP ${response.status}`);
+  if (!response.ok) {
+    throw new Error(Array.isArray(body.detail) ? body.detail[0]?.msg : body.detail || `Erro HTTP ${response.status}`);
+  }
   return body;
 }
 
 function show(text, error = false) {
-  message.textContent = text;
-  message.style.color = error ? "#ff93a2" : "#f8cf7a";
+  const target = settings.hidden ? message : document.querySelector("#settings-message");
+  target.textContent = text;
+  if (target !== message) target.hidden = !text;
+  target.style.color = error ? "#ff93a2" : "#f8cf7a";
 }
 
 function setBusy(value) {
   busy = value;
   document.querySelectorAll("button").forEach((button) => { button.disabled = value; });
-  document.querySelector("#create-timer").disabled = busy || readOnly;
-  document.querySelector("#apply-light-level").disabled = busy || readOnly;
-  document.querySelector("#light-level").disabled = busy || readOnly;
-  if (!value) render();
+  document.querySelector("#create-timer").disabled = busy || readOnly || stateUnavailable;
+  document.querySelector("#apply-light-level").disabled = busy || readOnly || stateUnavailable;
+  document.querySelector("#light-level").disabled = busy || readOnly || stateUnavailable;
+  document.querySelectorAll("#timer-list [data-running]").forEach((button) => { button.disabled = true; });
+  if (!value) {
+    render();
+    if (pendingFocusId !== null) {
+      focusSettingsTrigger(pendingFocusId);
+      pendingFocusId = null;
+    }
+  }
 }
 
 function render() {
@@ -43,8 +56,9 @@ function render() {
   document.querySelector("#count").textContent = `${lights.length} ${lights.length === 1 ? "luz" : "luzes"}`;
   document.querySelector("#summary-title").textContent = `${on} ${on === 1 ? "luz acesa" : "luzes acesas"}`;
   document.querySelector("#summary-detail").textContent = `${available.length} de ${lights.length} disponíveis`;
-  document.querySelector("#all-on").disabled = readOnly || busy || pendingIds.size > 0 || !available.some((item) => item.state.power === false);
-  document.querySelector("#all-off").disabled = readOnly || busy || pendingIds.size > 0 || !available.some((item) => item.state.power === true);
+  const writesDisabled = readOnly || stateUnavailable || busy;
+  document.querySelector("#all-on").disabled = writesDisabled || pendingIds.size > 0 || !available.some((item) => item.state.power === false);
+  document.querySelector("#all-off").disabled = writesDisabled || pendingIds.size > 0 || !available.some((item) => item.state.power === true);
   if (!lights.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
@@ -75,7 +89,7 @@ function render() {
     if (!isPending && isOn && item.state.level != null) state.textContent += ` · ${item.state.level}%`;
     toggle.className = `switch${isOn ? " on" : ""}`;
     toggle.type = "button";
-    toggle.disabled = readOnly || busy || isPending || item.state?.power == null;
+    toggle.disabled = writesDisabled || isPending || item.state?.power == null;
     toggle.setAttribute("role", "switch");
     toggle.setAttribute("aria-checked", String(isOn));
     toggle.setAttribute("aria-label", `${isOn ? "Apagar" : "Acender"} ${item.device.name}`);
@@ -83,6 +97,7 @@ function render() {
     more.className = "more";
     more.type = "button";
     more.textContent = "⋮";
+    more.dataset.settingsFor = item.device.endpoint_id;
     more.disabled = busy || isPending;
     more.setAttribute("aria-label", `Mais configurações de ${item.device.name}`);
     more.addEventListener("click", () => openSettings(item));
@@ -97,7 +112,8 @@ async function refresh(silent = false) {
   setBusy(true);
   if (!silent) show("Atualizando luzes…");
   try {
-    const body = await request("/api/cloud/state");
+    const body = await request("/api/cloud/state?scope=lights");
+    stateUnavailable = false;
     readOnly = body.read_only === true;
     const notice = document.querySelector("#light-notice");
     notice.textContent = [
@@ -108,6 +124,7 @@ async function refresh(silent = false) {
     lights = (body.devices || []).filter((item) => item.device.category === "light");
     if (!silent) show("Luzes atualizadas.");
   } catch (error) {
+    stateUnavailable = true;
     show(error.message, true);
   } finally {
     setBusy(false);
@@ -116,7 +133,7 @@ async function refresh(silent = false) {
 
 async function setPower(item, value) {
   const deviceId = item.device.endpoint_id;
-  if (pendingIds.has(deviceId)) return;
+  if (pendingIds.has(deviceId) || readOnly || stateUnavailable) return;
   pendingIds.add(deviceId);
   render();
   show(value ? `Acendendo ${item.device.name}…` : `Apagando ${item.device.name}…`);
@@ -136,25 +153,30 @@ async function setPower(item, value) {
 }
 
 async function setAll(value) {
+  if (busy || pendingIds.size || readOnly || stateUnavailable) return;
   const pending = lights.filter((item) => item.state?.power === !value);
   if (!pending.length) return;
   if (!window.confirm(`${value ? "Acender" : "Apagar"} ${pending.length} ${pending.length === 1 ? "luz" : "luzes"}?`)) return;
   setBusy(true);
   show(value ? "Acendendo as luzes…" : "Apagando as luzes…");
   try {
+    let confirmed = 0;
     for (const item of pending) {
-      await request("/api/cloud/power", {
-        method: "POST",
-        body: JSON.stringify({ device_id: item.device.endpoint_id, value }),
-      });
+      try {
+        const result = await request("/api/cloud/power", {
+          method: "POST",
+          body: JSON.stringify({ device_id: item.device.endpoint_id, value }),
+        });
+        item.state = result.after;
+        confirmed += 1;
+      } catch {
+        // Continue with the remaining lights and report the count that confirmed.
+      }
     }
+    if (confirmed === pending.length) show(value ? "Luzes acesas." : "Luzes apagadas.");
+    else show(`${confirmed} de ${pending.length} luzes confirmaram o comando.`, true);
+  } finally {
     setBusy(false);
-    await refresh(true);
-    show(value ? "Luzes acesas." : "Luzes apagadas.");
-  } catch (error) {
-    show(`Comando parcial: ${error.message}`, true);
-    setBusy(false);
-    await refresh(true);
   }
 }
 
@@ -170,7 +192,12 @@ async function openSettings(item) {
   renderLevel(item.state);
   document.querySelector("#level-message").textContent = "";
   settings.hidden = false;
+  show("");
   document.body.style.overflow = "hidden";
+  document.querySelector("#lights-page").inert = true;
+  document.querySelector("#close-settings").focus();
+  document.querySelector("#timer-list").textContent = "Carregando…";
+  document.querySelector("#history-list").textContent = "Carregando…";
   await loadDetails();
 }
 
@@ -180,7 +207,7 @@ function renderLevel(state) {
 }
 
 async function applyLevel() {
-  if (busy || readOnly || !selected) return;
+  if (busy || readOnly || stateUnavailable || !selected) return;
   const item = selected;
   const status = document.querySelector("#level-message");
   const value = document.querySelector("#light-level").valueAsNumber;
@@ -209,24 +236,36 @@ async function applyLevel() {
   }
 }
 
+function focusSettingsTrigger(deviceId) {
+  const button = [...list.querySelectorAll("[data-settings-for]")]
+    .find((entry) => entry.dataset.settingsFor === deviceId);
+  (button || document.querySelector("#refresh")).focus();
+}
+
 function closeSettings() {
+  const deviceId = selected?.device.endpoint_id;
   settings.hidden = true;
   document.body.style.overflow = "";
+  document.querySelector("#lights-page").inert = false;
   selected = null;
+  if (busy) pendingFocusId = deviceId ?? "";
+  else focusSettingsTrigger(deviceId);
 }
 
 async function loadDetails() {
   if (!selected) return;
-  const id = encodeURIComponent(selected.device.endpoint_id);
+  const item = selected;
+  const id = encodeURIComponent(item.device.endpoint_id);
   try {
     const [timers, history] = await Promise.all([
       request(`/api/timers?device_id=${id}`),
       request(`/api/history?device_id=${id}&limit=10`),
     ]);
+    if (selected !== item) return;
     renderTimers(timers.timers || []);
     renderHistory(history.events || []);
   } catch (error) {
-    show(error.message, true);
+    if (selected === item) show(error.message, true);
   }
 }
 
@@ -241,6 +280,10 @@ function renderTimers(timers) {
     const cancel = document.createElement("button");
     text.textContent = `${timer.action ? "Acender" : "Apagar"} · ${formatDate(timer.execute_at)}`;
     cancel.textContent = "Cancelar";
+    if (timer.status === "running") {
+      cancel.dataset.running = "";
+      cancel.disabled = true;
+    }
     cancel.addEventListener("click", () => cancelTimer(timer.id));
     row.append(text, cancel);
     target.append(row);
@@ -266,20 +309,23 @@ function renderHistory(events) {
 
 async function saveAlias() {
   if (!selected) return;
+  const item = selected;
   const alias = document.querySelector("#alias").value.trim();
   if (!alias) return show("Informe um nome para a luz.", true);
   try {
-    await request(`/api/devices/${encodeURIComponent(selected.device.endpoint_id)}/preferences`, {
+    const result = await request(`/api/devices/${encodeURIComponent(item.device.endpoint_id)}/preferences`, {
       method: "PUT", body: JSON.stringify({ alias }),
     });
-    closeSettings();
-    await refresh(true);
+    item.device.original_name ??= item.device.name;
+    item.device.name = result.alias;
+    render();
+    if (selected === item) closeSettings();
     show("Nome atualizado.");
   } catch (error) { show(error.message, true); }
 }
 
 async function createTimer() {
-  if (!selected) return;
+  if (!selected || readOnly || stateUnavailable) return;
   const delay = Number(document.querySelector("#timer-delay").value);
   const action = document.querySelector("#timer-action").value === "on";
   if (!Number.isInteger(delay) || delay < 1 || delay > 1440) return show("Use de 1 a 1440 minutos.", true);

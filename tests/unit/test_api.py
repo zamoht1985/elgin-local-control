@@ -182,6 +182,117 @@ def test_family_login_rejects_wrong_password(monkeypatch) -> None:
     assert response.status_code == 401
 
 
+def test_browser_guards_and_password_validation(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "family_password", "Senha com acentuação")
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    client = TestClient(app, base_url="https://panel.test")
+    response = client.get("/")
+    assert "'self'" in response.headers["Content-Security-Policy"]
+    assert response.headers["X-Frame-Options"] == "DENY"
+    login = "/api/auth/login"
+    password = {"password": settings.family_password}
+    blocked = client.post(login, json=password, headers={"Origin": "https://other.test"})
+    assert blocked.status_code == 403
+    assert blocked.headers["Cache-Control"] == "no-store"
+    invalid = client.post(login, json={"password": "secret-value" * 30})
+    assert invalid.status_code == 422
+    assert "secret-value" not in invalid.text
+    assert client.post(login, json=password, headers={"Origin": "https://panel.test"}).status_code == 200
+    assert client.post("/api/auth/logout", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.get("/api/auth/session").json()["authenticated"]
+
+
+def test_lan_diagnostics_require_an_allowed_private_address(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import elgin_control.api as api_module
+
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "diagnostic_targets", ("192.168.10.2", "192.0.2.1"))
+    probe = AsyncMock(return_value=SimpleNamespace(to_dict=lambda: {"ok": True}))
+    monkeypatch.setattr(api_module, "diagnose", probe)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer test-secret"}
+    path = "/api/devices/diagnose"
+    for address in ("192.168.10.3", "192.0.2.1"):
+        assert client.post(path, params={"ip": address}, headers=headers).status_code == 403
+    probe.assert_not_awaited()
+    assert client.post(path, params={"ip": "192.168.10.2"}, headers=headers).json() == {"ok": True}
+    probe.assert_awaited_once_with("192.168.10.2", mac=None, timeout=settings.probe_timeout)
+
+
+def test_oauth_callback_is_bound_to_the_browser_that_started_it(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import elgin_control.api as api_module
+
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    exchange = AsyncMock()
+    monkeypatch.setattr(api_module, "_smartthings_oauth_manager", lambda: SimpleNamespace(
+        authorization_url=lambda: "https://example.test/authorize?state=expected",
+        exchange_code=exchange,
+    ))
+    client = TestClient(app, base_url="https://panel.test")
+    callback = "/api/smartthings/oauth/callback"
+    params = {"state": "expected", "code": "test-code"}
+    assert client.get(callback, params=params).status_code == 400
+    start = client.get("/api/smartthings/oauth/start", follow_redirects=False,
+                       headers={"Authorization": "Bearer test-secret"})
+    assert start.status_code == 302
+    assert "SameSite=lax" in start.headers["Set-Cookie"]
+    assert client.get(callback, params={**params, "state": "different"}).status_code == 400
+    exchange.assert_not_awaited()
+    assert client.get(callback, params=params, follow_redirects=False).status_code == 303
+    exchange.assert_awaited_once_with("test-code", "expected")
+    assert client.get(callback, params=params).status_code == 400
+
+
+def test_lights_scope_and_api_payload_omit_provider_metadata(monkeypatch, tmp_path) -> None:
+    from unittest.mock import AsyncMock
+
+    import elgin_control.api as api_module
+
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "cloud_username", "aux-test")
+    monkeypatch.setattr(settings, "cloud_password", "aux-test")
+    monkeypatch.setattr(api_module, "_smartthings_available", lambda: True)
+    monkeypatch.setattr(api_module, "activity_store", ActivityStore(tmp_path / "events.db"))
+    aux = AsyncMock()
+    monkeypatch.setattr(api_module, "_read_aux_states", aux)
+    smartthings = AsyncMock(return_value={"devices": [{
+        "device": {"endpoint_id": "light", "name": "Luz", "mac": "internal"},
+        "state": {"power": True, "raw_state": {"internal": True}},
+    }]})
+    monkeypatch.setattr(api_module, "_read_smartthings_states", smartthings)
+    reply = TestClient(app).get(
+        "/api/cloud/state?scope=lights", headers={"Authorization": "Bearer test-secret"},
+    )
+    assert reply.status_code == 200
+    assert reply.json()["devices"] == [{"device": {"endpoint_id": "light", "name": "Luz"}, "state": {"power": True}}]
+    aux.assert_not_awaited()
+    smartthings.assert_awaited_once_with("lights")
+
+
+def test_timer_does_not_execute_long_after_due_time(monkeypatch, tmp_path) -> None:
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import AsyncMock
+
+    import elgin_control.api as api_module
+
+    store = ActivityStore(tmp_path / "events.db")
+    monkeypatch.setattr(api_module, "activity_store", store)
+    monkeypatch.setattr(settings, "read_only", False)
+    send_power = AsyncMock()
+    monkeypatch.setattr(api_module, "_set_power_by_provider", send_power)
+    timer = store.create_timer("ac", "Ar", True, datetime.now(timezone.utc) - timedelta(minutes=6))
+    asyncio.run(api_module._execute_timer(timer["id"]))
+    assert store.get_timer(timer["id"])["status"] == "failed"
+    send_power.assert_not_awaited()
+
+
 def test_climate_endpoint_validates_temperature(monkeypatch) -> None:
     monkeypatch.setattr(settings, "api_token", "test-secret")
     response = TestClient(app).post(

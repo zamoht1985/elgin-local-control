@@ -6,11 +6,13 @@ See THIRD_PARTY_LICENSES.md. Credentials and session tokens are never logged.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import base64
 import json
 import time
 from dataclasses import dataclass
+from contextlib import nullcontext
 from typing import Any
 
 import aiohttp
@@ -105,11 +107,15 @@ class CloudDevice:
 
 
 class AuxCloudClient:
-    def __init__(self, region: str = "usa", timeout: float = 12.0) -> None:
+    def __init__(
+        self, region: str = "usa", timeout: float = 12.0, *,
+        session: aiohttp.ClientSession | None = None,
+    ) -> None:
         if region not in API_URLS:
             raise ValueError(f"unsupported AUX Cloud region: {region}")
         self.base_url = API_URLS[region]
         self.timeout = aiohttp.ClientTimeout(total=timeout)
+        self.session = session
         self.login_session: str | None = None
         self.user_id: str | None = None
 
@@ -139,13 +145,18 @@ class AuxCloudClient:
         body: str | bytes | None = None,
         params: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        async with aiohttp.ClientSession(timeout=self.timeout) as session:
+        context = nullcontext(self.session) if self.session else aiohttp.ClientSession()
+        async with context as session:
             async with session.post(
                 f"{self.base_url}/{endpoint}",
                 headers=headers or self._headers(),
                 data=body,
                 params=params,
+                timeout=self.timeout,
+                allow_redirects=False,
             ) as response:
+                if 300 <= response.status < 400:
+                    raise AuxCloudError("transport", response.status, "unexpected redirect")
                 response.raise_for_status()
                 return await response.json(content_type=None)
 
@@ -408,18 +419,17 @@ class AuxCloudClient:
     async def read_all_states(self, username: str, password: str) -> dict[str, Any]:
         await self.login(username, password)
         devices = await self._list_account_devices()
-        results: list[dict[str, Any]] = []
-        for device in devices:
+        slots = asyncio.Semaphore(4)
+
+        async def read(device: CloudDevice) -> dict[str, Any]:
             try:
-                params = await self.get_device_params(device)
-                results.append(
-                    {"device": device.public_dict(), "state": self.normalize_ac_state(params, device.product_id)}
-                )
+                async with slots:
+                    params = await self.get_device_params(device)
+                return {"device": device.public_dict(), "state": self.normalize_ac_state(params, device.product_id)}
             except (AuxCloudError, aiohttp.ClientError, TimeoutError) as exc:
-                results.append(
-                    {"device": device.public_dict(), "state": None, "error": str(exc)}
-                )
-        return {"login": "ok", "devices": results}
+                return {"device": device.public_dict(), "state": None, "error": str(exc)}
+
+        return {"login": "ok", "devices": await asyncio.gather(*(read(device) for device in devices))}
 
     async def _list_account_devices(self) -> list[CloudDevice]:
         """Return owned and shared devices once, even across multiple families."""
@@ -467,8 +477,6 @@ class AuxCloudClient:
             raise ValueError("power control is unavailable on this device")
         await self.set_device_params(device, {"pwr": 1 if value else 0})
         # The cloud/device path is asynchronous; allow it to settle before confirmation.
-        import asyncio
-
         await asyncio.sleep(1.5)
         after_params = await self.get_device_params(device)
         after = self.normalize_ac_state(after_params, device.product_id)
@@ -517,8 +525,6 @@ class AuxCloudClient:
         if fan is not None and fan not in before["supported_fan_modes"]:
             raise ValueError(f"AUX fan mode is unavailable on this device: {fan}")
         await self.set_device_params(device, requested)
-        import asyncio
-
         await asyncio.sleep(1.5)
         after = self.normalize_ac_state(
             await self.get_device_params(device), device.product_id
@@ -558,8 +564,6 @@ class AuxCloudClient:
         await self.set_device_params(
             device, {AC_FEATURE_PARAMS[feature]: 1 if value else 0}
         )
-        import asyncio
-
         await asyncio.sleep(1.5)
         after = self.normalize_ac_state(await self.get_device_params(device), device.product_id)
         return {

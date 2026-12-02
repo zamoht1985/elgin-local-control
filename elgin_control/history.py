@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,11 +25,18 @@ class ActivityStore:
         self._lock = threading.Lock()
         self._initialized = False
 
-    def _connect(self) -> sqlite3.Connection:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         connection = sqlite3.connect(self.path, timeout=5)
-        connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            if os.name == "posix" and stat.S_IMODE(self.path.stat().st_mode) != 0o600:
+                self.path.chmod(0o600)
+            connection.row_factory = sqlite3.Row
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _initialize(self) -> None:
         if self._initialized:
@@ -175,9 +186,11 @@ class ActivityStore:
         }
         with self._lock, self._connect() as connection:
             previous_row = connection.execute(
-                "SELECT state FROM snapshots WHERE device_id=?", (device_id,)
+                "SELECT device_name, state FROM snapshots WHERE device_id=?", (device_id,)
             ).fetchone()
             previous = json.loads(previous_row["state"]) if previous_row else None
+            if previous == tracked and previous_row["device_name"] == device_name:
+                return
             connection.execute(
                 """INSERT INTO snapshots(device_id, device_name, state, observed_at)
                    VALUES(?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET

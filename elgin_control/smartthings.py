@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -101,41 +102,45 @@ class SmartThingsClient:
         token: str | None = None,
         timeout: float = 12.0,
         token_provider: Callable[[bool], Awaitable[str]] | None = None,
+        *,
+        session: aiohttp.ClientSession | None = None,
     ) -> None:
         if not token and not token_provider:
             raise ValueError("SmartThings token is required")
         self.token = token
         self.token_provider = token_provider
         self.timeout = aiohttp.ClientTimeout(total=timeout)
+        self.session = session
+        self._refresh_lock = asyncio.Lock()
 
     async def _request(
         self, method: str, path: str, body: dict[str, Any] | None = None
     ) -> dict[str, Any]:
+        token = await self.token_provider(False) if self.token_provider else self.token
         for attempt in range(2):
-            token = (
-                await self.token_provider(attempt > 0)
-                if self.token_provider
-                else self.token
-            )
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-            async with aiohttp.ClientSession(timeout=self.timeout) as session:
+            context = nullcontext(self.session) if self.session else aiohttp.ClientSession()
+            async with context as session:
                 async with session.request(
-                    method, f"{API_BASE_URL}{path}", headers=headers, json=body
+                    method, f"{API_BASE_URL}{path}", headers=headers, json=body,
+                    timeout=self.timeout, allow_redirects=False,
                 ) as response:
                     try:
                         data = await response.json(content_type=None)
                     except (ValueError, aiohttp.ContentTypeError):
                         data = None
-                    if response.status == 401:
-                        if self.token_provider and attempt == 0:
-                            continue
-                        raise SmartThingsUnauthorized("SmartThings authorization expired")
-                    if response.status >= 400:
+                    response_status = response.status
+                    if response_status >= 300 and response_status != 401:
                         message = data.get("message") if isinstance(data, dict) else None
-                        raise SmartThingsError(message or f"SmartThings HTTP {response.status}")
-                    if not isinstance(data, dict):
-                        raise SmartThingsError("invalid SmartThings response")
-                    return data
+                        raise SmartThingsError(message or f"SmartThings HTTP {response_status}")
+                    if response_status != 401:
+                        if not isinstance(data, dict):
+                            raise SmartThingsError("invalid SmartThings response")
+                        return data
+            if self.token_provider and attempt == 0:
+                async with self._refresh_lock:
+                    current = await self.token_provider(False)
+                    token = await self.token_provider(True) if current == token else current
         raise SmartThingsUnauthorized("SmartThings authorization expired")
 
     async def list_controllable_devices(self) -> list[SmartThingsDevice]:
@@ -236,17 +241,22 @@ class SmartThingsClient:
             return cls.normalize_ac_state(status)
         return cls.normalize_switch_state(status)
 
-    async def read_all_states(self) -> dict[str, Any]:
-        results: list[dict[str, Any]] = []
-        for device in await self.list_controllable_devices():
+    async def read_all_states(self, category: str | None = None) -> dict[str, Any]:
+        devices = [
+            device for device in await self.list_controllable_devices()
+            if category is None or device.category == category
+        ]
+        slots = asyncio.Semaphore(4)
+
+        async def read(device: SmartThingsDevice) -> dict[str, Any]:
             try:
-                status = await self.get_device_status(device.device_id)
-                results.append(
-                    {"device": device.public_dict(), "state": self.normalize_device_state(device, status)}
-                )
+                async with slots:
+                    status = await self.get_device_status(device.device_id)
+                return {"device": device.public_dict(), "state": self.normalize_device_state(device, status)}
             except (SmartThingsError, aiohttp.ClientError, TimeoutError) as exc:
-                results.append({"device": device.public_dict(), "state": None, "error": str(exc)})
-        return {"login": "ok", "devices": results}
+                return {"device": device.public_dict(), "state": None, "error": str(exc)}
+
+        return {"login": "ok", "devices": await asyncio.gather(*(read(device) for device in devices))}
 
     async def _commands(self, device_id: str, commands: list[dict[str, Any]]) -> None:
         result = await self._request(

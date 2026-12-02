@@ -34,6 +34,7 @@ class Settings:
     bind: str = "0.0.0.0"
     port: int = 8000
     probe_timeout: float = 3.0
+    diagnostic_targets: tuple[str, ...] = ()
     cloud_region: str = "usa"
     cloud_username: str | None = None
     cloud_password: str | None = None
@@ -54,6 +55,11 @@ class Settings:
             bind=os.getenv("ELGIN_BIND", "0.0.0.0"),
             port=int(os.getenv("ELGIN_PORT", "8000")),
             probe_timeout=float(os.getenv("ELGIN_PROBE_TIMEOUT", "3")),
+            diagnostic_targets=tuple(
+                value.strip()
+                for value in os.getenv("ELGIN_DIAGNOSTIC_TARGETS", "").split(",")
+                if value.strip()
+            ),
             cloud_region=os.getenv("AUX_CLOUD_REGION", "usa").lower(),
             cloud_username=os.getenv("AUX_CLOUD_EMAIL") or None,
             cloud_password=os.getenv("AUX_CLOUD_PASSWORD") or None,

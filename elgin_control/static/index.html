@@ -49,11 +49,19 @@
     .display-copy span,.display-feedback { color:var(--muted); font-size:.8rem }
     .display-copy span { margin-top:3px }
     .display-feedback { flex-basis:100%; margin:0; color:var(--red) }
+    .device-navigation { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px }
+    .device-navigation a { display:inline-grid; place-items:center; min-height:44px; padding:0 10px; border:1px solid var(--line); border-radius:12px; color:var(--text); font-size:.78rem; text-decoration:none }
+    .device-navigation a:hover { color:var(--cyan) }
+    .device-navigation a:focus-visible { outline:2px solid var(--cyan); outline-offset:2px }
+    .device-detail { scroll-margin-block:16px }
+    #message:not(:empty) { position:sticky; bottom:max(8px,env(safe-area-inset-bottom)); z-index:6; max-width:36rem; margin:16px auto 0; padding:9px 12px; border:1px solid var(--line); border-radius:12px; background:var(--surface) }
+    #message:empty { min-height:0; margin:0 }
     @media(max-width:820px) { .dashboard { grid-template-columns:minmax(0,1fr) } }
     @media(max-width:520px) {
       .metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
       .metric:last-child { grid-column:auto }
       .reading-heading .button { width:100% }
+      .power-actions { position:static; backdrop-filter:none }
     }
   </style>
 </head>
@@ -79,8 +87,14 @@
           <button class="button button-muted" id="display-toggle" type="button" aria-describedby="display-state"></button>
           <p class="display-feedback" id="display-feedback" role="status" hidden></p>
         </div>
+        <nav class="device-navigation" aria-label="Seções do aparelho">
+          <a href="#ajustes">Ajustes</a>
+          <a href="#leitura">Leitura</a>
+          <a href="#timer">Timer</a>
+          <a href="#historico">Histórico</a>
+        </nav>
       </section>
-      <section class="panel controls-panel device-detail" hidden>
+      <section class="panel controls-panel device-detail" id="ajustes" hidden>
         <div class="panel-title"><h3>Ajustes de clima</h3></div>
         <div id="temperature-control"><label for="target-input" id="target-label">Temperatura desejada</label><div class="temperature-stepper"><button class="step-button" id="temp-down" aria-label="Diminuir temperatura">−</button><input id="target-input" type="number" min="16" max="32" step="0.5" inputmode="decimal"><button class="step-button" id="temp-up" aria-label="Aumentar temperatura">+</button></div></div>
         <div class="mode-selector" id="mode-control"><label>Modo de operação</label><input id="mode-input" type="hidden"><div id="mode-options" class="mode-grid" role="group" aria-label="Modo de operação"></div></div>
@@ -91,7 +105,7 @@
         </div>
         <button class="button button-primary button-wide" id="apply">Aplicar ajustes</button>
       </section>
-      <section class="panel status-panel device-detail" aria-labelledby="reading-title" hidden>
+      <section class="panel status-panel device-detail" id="leitura" aria-labelledby="reading-title" hidden>
         <div class="panel-title reading-heading">
           <h3 id="reading-title">Leitura do equipamento</h3>
           <button class="button button-muted" id="refresh" type="button">Atualizar estado</button>
@@ -110,16 +124,16 @@
         <div class="panel-title"><h3>Funções rápidas</h3><span>Confirmadas pelo aparelho</span></div>
         <div class="feature-grid" id="feature-options"></div>
       </section>
-      <section class="panel timer-panel device-detail" hidden>
+      <section class="panel timer-panel device-detail" id="timer" hidden>
         <div class="panel-title"><h3>Timer</h3><span>Contagem regressiva</span></div>
         <div class="timer-form"><div><label for="timer-action">Ação</label><select id="timer-action"><option value="off">Desligar</option><option value="on">Ligar</option></select></div><div><label for="timer-delay">Daqui a (minutos)</label><input id="timer-delay" type="number" min="1" max="1440" value="60" inputmode="numeric"></div><button class="button button-primary" id="create-timer">Criar timer</button></div>
-        <p class="notice">No Render gratuito, timers podem atrasar ou ser perdidos quando o serviço adormece/reinicia. Use-os apenas para testes; no notebook-servidor eles serão persistentes.</p><div class="compact-list" id="timer-list"></div>
+        <p class="notice">O timer depende do servidor ativo. Se o atraso passar de 5 minutos, o painel registra a falha no histórico.</p><div class="compact-list" id="timer-list"></div>
       </section>
-      <section class="panel history-panel device-detail" hidden>
-        <div class="panel-title"><h3>Histórico de funcionamento</h3><span>Persistente no notebook-servidor</span></div><div class="timeline" id="history-list"></div>
+      <section class="panel history-panel device-detail" id="historico" hidden>
+        <div class="panel-title"><h3>Histórico de funcionamento</h3></div><div class="timeline" id="history-list"></div>
       </section>
     </main><p id="message" role="status" aria-live="polite"></p>
   </div>
-  <script src="/assets/app.js?v=equipment-readings-display"></script>
+  <script src="/assets/app.js?v=dashboard-review"></script>
 </body>
 </html>

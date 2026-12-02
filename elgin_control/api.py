@@ -2,15 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
+import re
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from importlib import resources
 from typing import Annotated, Literal
+from urllib.parse import parse_qs, urlsplit
 
+import aiohttp
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, model_validator
@@ -23,32 +29,101 @@ from .history import ActivityStore
 settings = Settings.from_env()
 activity_store = ActivityStore(settings.data_path)
 timer_tasks: dict[str, asyncio.Task[None]] = {}
+http_session: aiohttp.ClientSession | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    for timer in activity_store.list_timers(pending_only=True):
-        if timer["status"] == "running":
-            activity_store.update_timer(timer["id"], "pending")
-            timer["status"] = "pending"
-        _arm_timer(timer)
-    yield
-    tasks = list(timer_tasks.values())
-    for task in tasks:
-        task.cancel()
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+    global http_session
+    http_session = aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(limit=16, limit_per_host=8),
+        cookie_jar=aiohttp.DummyCookieJar(),
+    )
+    try:
+        for timer in activity_store.list_timers(pending_only=True):
+            if timer["status"] == "running":
+                _fail_timer(timer, "Execução interrompida. Confira o estado do aparelho.")
+            else:
+                _arm_timer(timer)
+        yield
+    finally:
+        tasks = list(timer_tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await http_session.close()
+        http_session = None
 
 
 app = FastAPI(title="Elgin Local Control", version=__version__, lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
 bearer = HTTPBearer(auto_error=False)
 SESSION_COOKIE = "elgin_session"
+OAUTH_COOKIE = "elgin_smartthings_state"
+OAUTH_CALLBACK_PATH = "/api/smartthings/oauth/callback"
 SESSION_SECONDS = 60 * 60 * 24 * 30
 LOGIN_WINDOW_SECONDS = 60 * 15
 LOGIN_MAX_FAILURES = 5
-login_failures: dict[str, deque[float]] = defaultdict(deque)
+login_failures: OrderedDict[str, deque[float]] = OrderedDict()
+LOGIN_MAX_CLIENTS = 2048
+MAX_PENDING_TIMERS = 64
+TIMER_MAX_LATENESS = timedelta(minutes=5)
 write_lock = asyncio.Lock()
 smartthings_refresh_lock = asyncio.Lock()
+LAN_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+))
+
+
+def _same_origin(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if origin is None:
+        return request.headers.get("sec-fetch-site") not in {"same-site", "cross-site"}
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    # The hosting proxy can terminate TLS before forwarding to Uvicorn.
+    return (
+        parsed.scheme in {"http", "https"}
+        and parsed.netloc.lower() == request.headers.get("host", "").lower()
+        and not (parsed.path or parsed.query or parsed.fragment)
+        and (parsed.scheme == "https" or request.url.scheme == "http")
+    )
+
+
+@app.middleware("http")
+async def protect_browser(request: Request, call_next):
+    path = request.url.path
+    unsafe = request.method not in {"GET", "HEAD", "OPTIONS"}
+    if path.startswith("/api/") and unsafe and not _same_origin(request):
+        response = JSONResponse({"detail": "Solicitação de origem não permitida."}, status_code=403)
+    else:
+        response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    if path in {"/", "/lights"} or path.startswith("/api/"):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; manifest-src 'self'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+    details = [
+        {key: error[key] for key in ("loc", "msg", "type")}
+        for error in exc.errors()
+    ]
+    return JSONResponse({"detail": details}, status_code=422)
 
 
 def _session_value(expires_at: int) -> str:
@@ -62,7 +137,7 @@ def _session_value(expires_at: int) -> str:
 
 
 def _valid_session(value: str | None) -> bool:
-    if not value or not settings.api_token:
+    if not value or not settings.api_token or not re.fullmatch(r"[0-9]{1,12}\.[a-f0-9]{64}", value):
         return False
     try:
         expires_text, supplied_signature = value.split(".", 1)
@@ -85,7 +160,7 @@ def require_api_token(
             detail="ELGIN_API_TOKEN is not configured",
         )
     supplied = credentials.credentials if credentials else ""
-    token_valid = hmac.compare_digest(supplied, settings.api_token)
+    token_valid = hmac.compare_digest(supplied.encode(), settings.api_token.encode())
     session_valid = _valid_session(request.cookies.get(SESSION_COOKIE))
     if not token_valid and not session_valid:
         raise HTTPException(
@@ -110,7 +185,7 @@ class PowerRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    password: str
+    password: Annotated[str, Field(min_length=1, max_length=256)]
 
 
 class ClimateRequest(BaseModel):
@@ -166,6 +241,12 @@ def _is_smartthings(device_id: str) -> bool:
     return device_id.startswith("smartthings:")
 
 
+def _aux_client():
+    from .cloud import AuxCloudClient
+
+    return AuxCloudClient(settings.cloud_region, session=http_session)
+
+
 def _smartthings_oauth_manager():
     from .smartthings_oauth import SmartThingsOAuthManager
 
@@ -184,9 +265,9 @@ def _smartthings_client():
 
     oauth = _smartthings_oauth_manager()
     if oauth.is_connected():
-        return SmartThingsClient(token_provider=oauth.access_token)
+        return SmartThingsClient(token_provider=oauth.access_token, session=http_session)
     if settings.smartthings_token:
-        return SmartThingsClient(settings.smartthings_token)
+        return SmartThingsClient(settings.smartthings_token, session=http_session)
     raise RuntimeError("SmartThings is not connected")
 
 
@@ -200,10 +281,16 @@ async def _set_power_by_provider(device_id: str, value: bool) -> dict[str, objec
             device_id.removeprefix("smartthings:"), value
         )
     username, password = require_cloud_credentials()
-    from .cloud import AuxCloudClient
-
-    return await AuxCloudClient(settings.cloud_region).set_power_confirmed(
+    return await _aux_client().set_power_confirmed(
         username, password, value, endpoint_id=device_id
+    )
+
+
+def _fail_timer(timer: dict, message: str) -> None:
+    activity_store.update_timer(timer["id"], "failed", message)
+    activity_store.record_event(
+        timer["device_id"], timer["device_name"], "timer_error",
+        "Falha ao executar timer", {"timer_id": timer["id"], "error": message},
     )
 
 
@@ -215,13 +302,17 @@ async def _execute_timer(timer_id: str) -> None:
     delay = max(0.0, (execute_at - datetime.now(timezone.utc)).total_seconds())
     try:
         await asyncio.sleep(delay)
-        timer = activity_store.get_timer(timer_id)
-        if not timer or timer["status"] != "pending":
-            return
-        activity_store.update_timer(timer_id, "running")
-        if settings.read_only:
-            raise RuntimeError("server is in read-only mode")
         async with write_lock:
+            timer = activity_store.get_timer(timer_id)
+            if not timer or timer["status"] != "pending":
+                return
+            if datetime.now(timezone.utc) - execute_at > TIMER_MAX_LATENESS:
+                _fail_timer(timer, "O horário programado passou enquanto o servidor estava indisponível ou ocupado.")
+                return
+            if settings.read_only:
+                _fail_timer(timer, "O servidor está em modo somente leitura.")
+                return
+            activity_store.update_timer(timer_id, "running")
             result = await _set_power_by_provider(timer["device_id"], timer["action"])
         if not result["confirmed"]:
             raise RuntimeError("device did not confirm requested state")
@@ -236,17 +327,11 @@ async def _execute_timer(timer_id: str) -> None:
     except asyncio.CancelledError:
         current = activity_store.get_timer(timer_id)
         if current and current["status"] == "running":
-            activity_store.update_timer(timer_id, "pending")
+            _fail_timer(current, "Execução interrompida. Confira o estado do aparelho.")
         raise
-    except Exception as exc:
-        activity_store.update_timer(timer_id, "failed", str(exc))
-        activity_store.record_event(
-            timer["device_id"],
-            timer["device_name"],
-            "timer_error",
-            "Falha ao executar timer",
-            {"timer_id": timer_id, "error": str(exc)},
-        )
+    except Exception:
+        if timer:
+            _fail_timer(timer, "O aparelho não confirmou a execução do timer.")
     finally:
         timer_tasks.pop(timer_id, None)
 
@@ -326,16 +411,20 @@ async def auth_login(request: Request, login: LoginRequest) -> Response:
 
     client = request.client.host if request.client else "unknown"
     now = time.monotonic()
-    failures = login_failures[client]
+    failures = login_failures.get(client, deque())
     while failures and now - failures[0] > LOGIN_WINDOW_SECONDS:
         failures.popleft()
     if len(failures) >= LOGIN_MAX_FAILURES:
         raise HTTPException(status_code=429, detail="too many login attempts; try later")
-    if not hmac.compare_digest(login.password, settings.family_password):
+    if not hmac.compare_digest(login.password.encode(), settings.family_password.encode()):
         failures.append(now)
+        login_failures[client] = failures
+        login_failures.move_to_end(client)
+        if len(login_failures) > LOGIN_MAX_CLIENTS:
+            login_failures.popitem(last=False)
         raise HTTPException(status_code=401, detail="invalid password")
 
-    failures.clear()
+    login_failures.pop(client, None)
     expires_at = int(time.time()) + SESSION_SECONDS
     response = JSONResponse({"authenticated": True})
     response.set_cookie(
@@ -360,32 +449,47 @@ async def auth_logout() -> Response:
 @app.get("/api/smartthings/oauth/start", dependencies=[Depends(require_api_token)])
 async def smartthings_oauth_start() -> Response:
     try:
-        return RedirectResponse(_smartthings_oauth_manager().authorization_url(), status_code=302)
+        url = _smartthings_oauth_manager().authorization_url()
+        state = parse_qs(urlsplit(url).query)["state"][0]
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail="A conexão SmartThings não está configurada.") from exc
+    response = RedirectResponse(url, status_code=302)
+    response.set_cookie(
+        OAUTH_COOKIE, sha256(state.encode()).hexdigest(), max_age=600,
+        httponly=True, secure=True, samesite="lax", path=OAUTH_CALLBACK_PATH,
+    )
+    return response
 
 
-@app.get("/api/smartthings/oauth/callback")
+@app.get(OAUTH_CALLBACK_PATH)
 async def smartthings_oauth_callback(
-    code: str | None = Query(default=None),
-    state: str | None = Query(default=None),
-    error: str | None = Query(default=None),
+    request: Request,
+    code: str | None = Query(default=None, max_length=2048),
+    state: str | None = Query(default=None, max_length=512),
+    error: str | None = Query(default=None, max_length=128),
 ) -> Response:
+    cookie = request.cookies.get(OAUTH_COOKIE, "")
+    if not state or not hmac.compare_digest(cookie.encode(), sha256(state.encode()).hexdigest().encode()):
+        raise HTTPException(status_code=400, detail="Inicie a conexão SmartThings no mesmo navegador.")
+    oauth = _smartthings_oauth_manager()
     if error:
-        if not state:
-            raise HTTPException(status_code=400, detail="Missing SmartThings OAuth state")
         try:
-            _smartthings_oauth_manager().verify_state(state)
+            oauth.verify_state(state)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return RedirectResponse("/?smartthings=denied", status_code=303)
-    if not code or not state:
-        raise HTTPException(status_code=400, detail="Missing SmartThings OAuth response")
-    try:
-        await _smartthings_oauth_manager().exchange_code(code, state)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return RedirectResponse("/?smartthings=connected", status_code=303)
+            raise HTTPException(status_code=400, detail="A sessão da conexão SmartThings expirou.") from exc
+        outcome = "denied"
+    else:
+        if not code:
+            raise HTTPException(status_code=400, detail="O SmartThings não enviou um código de autorização.")
+        try:
+            async with smartthings_refresh_lock:
+                await oauth.exchange_code(code, state)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="O SmartThings não confirmou a autorização.") from exc
+        outcome = "connected"
+    response = RedirectResponse(f"/?smartthings={outcome}", status_code=303)
+    response.delete_cookie(OAUTH_COOKIE, path=OAUTH_CALLBACK_PATH, secure=True, httponly=True, samesite="lax")
+    return response
 
 
 @app.get("/api/smartthings/status", dependencies=[Depends(require_api_token)])
@@ -401,7 +505,8 @@ async def smartthings_oauth_status() -> dict[str, object]:
 
 @app.delete("/api/smartthings/connection", dependencies=[Depends(require_api_token)])
 async def smartthings_oauth_disconnect() -> dict[str, bool]:
-    _smartthings_oauth_manager().disconnect()
+    async with smartthings_refresh_lock:
+        _smartthings_oauth_manager().disconnect()
     return {"disconnected": True}
 
 
@@ -412,9 +517,16 @@ async def diagnose_device(
     _: None = Depends(require_api_token),
 ) -> dict[str, object]:
     try:
-        result = await diagnose(ip, mac=mac, timeout=settings.probe_timeout)
+        address = ipaddress.IPv4Address(ip)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail="Informe um endereço IPv4 válido.") from exc
+    if str(address) not in settings.diagnostic_targets or not any(
+        address in network for network in LAN_NETWORKS
+    ):
+        raise HTTPException(status_code=403, detail="Endereço não autorizado para diagnóstico da rede local.")
+    if mac is not None and not re.fullmatch(r"(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}", mac):
+        raise HTTPException(status_code=422, detail="Informe um MAC no formato AA:BB:CC:DD:EE:FF.")
+    result = await diagnose(str(address), mac=mac, timeout=settings.probe_timeout)
     return result.to_dict()
 
 
@@ -423,64 +535,93 @@ async def cloud_devices() -> dict[str, object]:
     devices: list[dict[str, object]] = []
     errors: dict[str, str] = {}
     if settings.cloud_username and settings.cloud_password:
-        from .cloud import AuxCloudClient
-
         try:
-            discovery = await AuxCloudClient(settings.cloud_region).discover(
+            discovery = await _aux_client().discover(
                 settings.cloud_username, settings.cloud_password
             )
             for family in discovery.get("families", []):
                 devices.extend(family.get("devices", []))
                 devices.extend(family.get("shared_devices", []))
-        except Exception as exc:
-            errors["aux_cloud"] = str(exc)
+        except Exception:
+            errors["aux_cloud"] = "Não foi possível consultar a integração Elgin."
     if _smartthings_available():
         try:
             samsung = await _smartthings_client().list_controllable_devices()
             devices.extend(device.public_dict() for device in samsung)
-        except Exception as exc:
-            errors["smartthings"] = str(exc)
-    return {"devices": devices, "provider_errors": errors}
+        except Exception:
+            errors["smartthings"] = "Não foi possível consultar o SmartThings."
+    return {"devices": [_public_device(device) for device in devices], "provider_errors": errors}
+
+
+def _public_device(device: dict) -> dict:
+    return {key: value for key, value in device.items() if key != "mac"}
+
+
+def _public_state(state: dict) -> dict:
+    return {key: value for key, value in state.items() if key != "raw_state"}
+
+
+def _public_command(result: dict) -> dict:
+    return {
+        **result, "device": _public_device(result["device"]),
+        **{key: _public_state(result[key]) for key in ("before", "after") if key in result},
+    }
+
+
+def _prepare_device_states(devices: list[dict]) -> list[dict]:
+    aliases = activity_store.list_device_aliases()
+    compact = []
+    for item in devices:
+        device = _public_device(item["device"])
+        alias = aliases.get(device["endpoint_id"])
+        if alias:
+            device["original_name"] = device["name"]
+            device["name"] = alias
+        state = item.get("state")
+        if state is None:
+            compact.append({"device": device, "state": None, "error": "Equipamento indisponível."})
+            continue
+        activity_store.observe_state(device["endpoint_id"], device["name"], state)
+        compact.append({"device": device, "state": _public_state(state)})
+    return compact
+
+
+async def _read_aux_states() -> dict:
+    return await _aux_client().read_all_states(*require_cloud_credentials())
+
+
+async def _read_smartthings_states(scope: str) -> dict:
+    client = _smartthings_client()
+    if scope == "lights":
+        return await client.read_all_states(category="light")
+    return await client.read_all_states()
 
 
 @app.get("/api/cloud/state", dependencies=[Depends(require_api_token)])
-async def cloud_state() -> dict[str, object]:
-    devices: list[dict[str, object]] = []
-    errors: dict[str, str] = {}
-    if settings.cloud_username and settings.cloud_password:
-        from .cloud import AuxCloudClient
-
-        try:
-            result = await AuxCloudClient(settings.cloud_region).read_all_states(
-                settings.cloud_username, settings.cloud_password
-            )
-            devices.extend(result["devices"])
-        except Exception as exc:
-            errors["aux_cloud"] = str(exc)
+async def cloud_state(scope: Literal["all", "lights"] = "all") -> dict[str, object]:
+    sources = {}
+    if scope == "all" and settings.cloud_username and settings.cloud_password:
+        sources["aux_cloud"] = _read_aux_states()
     if _smartthings_available():
-        try:
-            result = await _smartthings_client().read_all_states()
-            devices.extend(result["devices"])
-        except Exception as exc:
-            errors["smartthings"] = str(exc)
-    if not devices and errors:
-        raise HTTPException(status_code=502, detail="; ".join(errors.values()))
-    aux_configured = bool(settings.cloud_username and settings.cloud_password)
-    if not devices and not (aux_configured or _smartthings_available()):
-        raise HTTPException(status_code=503, detail="No cloud provider is configured")
-    aliases = activity_store.list_device_aliases()
-    for item in devices:
-        original_name = item["device"]["name"]
-        alias = aliases.get(item["device"]["endpoint_id"])
-        if alias:
-            item["device"]["original_name"] = original_name
-            item["device"]["name"] = alias
-        if item.get("state"):
-            activity_store.observe_state(
-                item["device"]["endpoint_id"], item["device"]["name"], item["state"]
+        sources["smartthings"] = _read_smartthings_states(scope)
+    if not sources and scope == "all":
+        raise HTTPException(status_code=503, detail="Nenhuma integração está configurada.")
+    results = await asyncio.gather(*sources.values(), return_exceptions=True)
+    devices: list[dict] = []
+    errors = {}
+    for provider, result in zip(sources, results, strict=True):
+        if isinstance(result, Exception):
+            errors[provider] = (
+                "Não foi possível consultar o SmartThings." if provider == "smartthings"
+                else "Não foi possível consultar a integração Elgin."
             )
+        else:
+            devices.extend(result["devices"])
+    if not devices and errors:
+        raise HTTPException(status_code=502, detail=" ".join(errors.values()))
     return {
-        "login": "ok", "devices": devices, "provider_errors": errors,
+        "login": "ok", "devices": await asyncio.to_thread(_prepare_device_states, devices),
+        "provider_errors": errors,
         "read_only": settings.read_only,
     }
 
@@ -500,10 +641,12 @@ async def cloud_power(request: PowerRequest) -> dict[str, object]:
     try:
         async with write_lock:
             result = await _set_power_by_provider(request.device_id, request.value)
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail="A integração não concluiu o comando de energia.") from exc
     if not result["confirmed"]:
         raise HTTPException(status_code=504, detail="device did not confirm requested state")
     activity_store.record_event(
@@ -517,7 +660,7 @@ async def cloud_power(request: PowerRequest) -> dict[str, object]:
         else ("Aparelho ligado" if request.value else "Aparelho desligado"),
         {"power": request.value},
     )
-    return result
+    return _public_command(result)
 
 
 @app.post("/api/cloud/climate", dependencies=[Depends(require_api_token)])
@@ -538,16 +681,16 @@ async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
                 if request.heating_temperature is not None:
                     raise ValueError("Use the AUX temperature control for both cooling and heating")
                 username, password = require_cloud_credentials()
-                from .cloud import AuxCloudClient
-
-                result = await AuxCloudClient(settings.cloud_region).set_climate_confirmed(
+                result = await _aux_client().set_climate_confirmed(
                     username, password, endpoint_id=request.device_id,
                     temperature=request.temperature, mode=request.mode, fan=request.fan,
                 )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail="A integração não aplicou os ajustes de clima.") from exc
     if not result["confirmed"]:
         raise HTTPException(
             status_code=504, detail="device did not confirm requested climate state"
@@ -560,7 +703,7 @@ async def cloud_climate(request: ClimateRequest) -> dict[str, object]:
         "Ajustes de clima aplicados",
         changes,
     )
-    return result
+    return _public_command(result)
 
 
 @app.post("/api/cloud/light-level", dependencies=[Depends(require_api_token)])
@@ -577,14 +720,14 @@ async def cloud_light_level(request: LightLevelRequest) -> dict[str, object]:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail="O SmartThings não aplicou o ajuste de brilho.") from exc
     if not result["confirmed"]:
         raise HTTPException(status_code=504, detail="device did not confirm requested level")
     activity_store.record_event(
         request.device_id, result["device"]["name"], "command",
         f"Brilho ajustado para {request.value}%", {"level": request.value},
     )
-    return result
+    return _public_command(result)
 
 
 @app.post("/api/cloud/feature", dependencies=[Depends(require_api_token)])
@@ -604,10 +747,8 @@ async def cloud_feature(request: FeatureRequest) -> dict[str, object]:
                     request.device_id.removeprefix("smartthings:"), request.value,
                 )
             else:
-                from .cloud import AuxCloudClient
-
                 username, password = require_cloud_credentials()
-                result = await AuxCloudClient(settings.cloud_region).set_feature_confirmed(
+                result = await _aux_client().set_feature_confirmed(
                     username, password, endpoint_id=request.device_id,
                     feature=request.feature, value=request.value,
                 )
@@ -616,7 +757,7 @@ async def cloud_feature(request: FeatureRequest) -> dict[str, object]:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail="A integração não alterou a função solicitada.") from exc
     if not result["confirmed"]:
         raise HTTPException(status_code=504, detail="device did not confirm requested feature")
     activity_store.record_event(
@@ -628,7 +769,7 @@ async def cloud_feature(request: FeatureRequest) -> dict[str, object]:
         else f"{request.feature} {'ativado' if request.value else 'desativado'}",
         {"feature": request.feature, "value": request.value},
     )
-    return result
+    return _public_command(result)
 
 
 @app.get("/api/history", dependencies=[Depends(require_api_token)])
@@ -651,6 +792,8 @@ async def list_timers(device_id: str | None = Query(default=None)) -> dict[str, 
 async def create_timer(request: TimerRequest) -> dict[str, object]:
     if settings.read_only:
         raise HTTPException(status_code=403, detail="server is in read-only mode")
+    if len(timer_tasks) >= MAX_PENDING_TIMERS:
+        raise HTTPException(status_code=409, detail="O painel atingiu o limite de timers ativos.")
     execute_at = datetime.now(timezone.utc) + timedelta(minutes=request.delay_minutes)
     timer = activity_store.create_timer(
         request.device_id, request.device_name, request.action, execute_at
@@ -675,7 +818,9 @@ async def cancel_timer(timer_id: str) -> dict[str, object]:
     timer = activity_store.get_timer(timer_id)
     if not timer:
         raise HTTPException(status_code=404, detail="timer not found")
-    if timer["status"] not in {"pending", "running"}:
+    if timer["status"] == "running":
+        raise HTTPException(status_code=409, detail="O timer já está enviando o comando.")
+    if timer["status"] != "pending":
         raise HTTPException(status_code=409, detail="timer is no longer active")
     task = timer_tasks.pop(timer_id, None)
     if task:

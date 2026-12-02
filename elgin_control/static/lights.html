@@ -20,10 +20,20 @@
     .switch { position:relative; width:52px; height:30px; border:0; border-radius:999px; background:#34445e; cursor:pointer; transition:.16s }.switch::after { content:""; position:absolute; top:4px; left:4px; width:22px; height:22px; border-radius:50%; background:#dbe5f5; box-shadow:0 2px 7px rgba(0,0,0,.35); transition:.16s }.switch.on { background:var(--green) }.switch.on::after { transform:translateX(22px); background:#f4fffb }.switch:disabled { opacity:.45 }.more { width:44px; height:44px; border:0; border-radius:12px; color:#b7c5da; background:transparent; font-size:1.45rem; letter-spacing:2px; cursor:pointer }.more:hover { background:rgba(80,113,161,.15) }.empty { padding:35px 18px; border:1px dashed var(--line); border-radius:18px; color:var(--muted); text-align:center }
     .message { min-height:24px; margin:14px 4px 0; color:#f8cf7a; font-size:.8rem; text-align:center }.overlay { position:fixed; inset:0; z-index:10; display:flex; align-items:flex-end; justify-content:center; padding:16px max(16px,env(safe-area-inset-right,0px)) max(16px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px)); background:rgba(1,6,15,.7); backdrop-filter:blur(7px) }.sheet { width:min(100%,620px); max-height:min(88vh,760px); overflow:auto; padding:22px; border:1px solid var(--line); border-radius:24px 24px 18px 18px; background:#0b182c; box-shadow:0 -25px 80px rgba(0,0,0,.45) }.sheet-head { display:flex; align-items:flex-start; justify-content:space-between; gap:15px }.sheet-head h2 { margin:0; font-size:1.2rem }.sheet-head p { margin:3px 0 0; color:var(--muted); font-size:.75rem }.close { width:44px; height:44px; border:1px solid var(--line); border-radius:13px; color:var(--text); background:#132640; font-size:1.2rem; cursor:pointer }.settings-block { margin-top:20px; padding-top:18px; border-top:1px solid var(--line) }.settings-block h3 { margin:0 0 12px; font-size:.88rem } label { display:block; margin-bottom:6px; color:#aebdd3; font-size:.73rem; font-weight:700 } input,select { width:100%; min-height:46px; padding:0 12px; border:1px solid var(--line); border-radius:12px; color:var(--text); background:#071426; outline:none }.field-row { display:grid; grid-template-columns:1fr 1fr; gap:10px }.wide { width:100%; margin-top:10px }.items { display:grid; gap:8px }.mini-item { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 11px; border-radius:11px; background:rgba(25,49,83,.55); font-size:.76rem }.mini-item small { color:var(--muted) }.mini-item button { border:0; color:#ff9cab; background:transparent; cursor:pointer }
     @media(max-width:560px) { .shell { max-width:780px; padding-right:max(10px,env(safe-area-inset-right,0px)); padding-left:max(10px,env(safe-area-inset-left,0px)) }.summary { align-items:flex-start; flex-direction:column }.group-actions { width:100% }.group-actions .action { flex:1 }.light-row { grid-template-columns:40px minmax(0,1fr) 52px 40px; gap:8px; padding:10px }.sheet { padding:19px }.field-row { grid-template-columns:1fr } }
+    .light-name,.sheet-head h2,.mini-item span { white-space:normal; overflow-wrap:anywhere }
+    .sheet { max-height:min(88dvh,760px); overscroll-behavior:contain }
+    .more { letter-spacing:0 }
+    .switch { height:44px; background:transparent }
+    .switch.on { background:transparent }
+    .switch::before { content:""; position:absolute; inset:7px 0; border-radius:999px; background:#34445e }
+    .switch.on::before { background:var(--green) }
+    .switch::after { top:11px }
+    button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible { outline:2px solid var(--cyan); outline-offset:2px }
+    @media(prefers-reduced-motion:reduce) { .switch,.switch::after { transition:none } }
   </style>
 </head>
 <body>
-  <div class="shell">
+  <div class="shell" id="lights-page">
     <header class="topbar"><a class="back" href="/" aria-label="Voltar">‹</a><div><h1>Luzes</h1><p>Controle da Casa</p></div><button class="refresh" id="refresh" aria-label="Atualizar">↻</button></header>
     <section class="summary"><div><strong id="summary-title">Carregando luzes…</strong><span id="summary-detail">Consultando o SmartThings</span></div><div class="group-actions"><button class="action" id="all-on">Acender todas</button><button class="action off" id="all-off">Apagar todas</button></div></section>
     <div class="section-title"><h2>Interruptores</h2><span id="count">0 luzes</span></div>
@@ -34,6 +44,7 @@
   <div class="overlay" id="settings" hidden>
     <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="sheet-head"><div><h2 id="settings-title">Configurações</h2><p id="settings-status">—</p></div><button class="close" id="close-settings" aria-label="Fechar">×</button></div>
+      <p class="message" id="settings-message" role="status" hidden></p>
       <div class="settings-block" id="level-control" hidden>
         <h3>Brilho</h3>
         <label for="light-level">Nível de brilho (%)</label>
@@ -46,6 +57,6 @@
       <div class="settings-block"><h3>Atividade recente</h3><div class="items" id="history-list"></div></div>
     </section>
   </div>
-  <script src="/assets/lights.js"></script>
+  <script src="/assets/lights.js?v=dashboard-review"></script>
 </body>
 </html>

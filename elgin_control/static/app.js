@@ -7,6 +7,7 @@ let currentState = null;
 let isBusy = false;
 let authenticated = false;
 let readOnly = false;
+let stateUnavailable = false;
 
 const labels = {
   cool: "Frio",
@@ -60,10 +61,10 @@ function busy(value) {
 function updateControls() {
   document.querySelectorAll("button").forEach((button) => {
     button.disabled = isBusy || button.dataset.available === "false"
-      || (readOnly && button.matches(".command, .mode-button, .feature-button, #display-toggle, #apply, #temp-up, #temp-down, #create-timer"));
+      || ((readOnly || stateUnavailable) && button.matches(".command, .mode-button, .feature-button, #display-toggle, #apply, #temp-up, #temp-down, #create-timer"));
   });
   document.querySelectorAll("#target-input, #heating-input, #fan-input, #oscillation-input").forEach((input) => {
-    input.disabled = isBusy || readOnly;
+    input.disabled = isBusy || readOnly || stateUnavailable;
   });
 }
 
@@ -94,7 +95,7 @@ async function request(path, options = {}) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401) setAuthenticated(false);
-    throw new Error(body.detail || `Erro HTTP ${response.status}`);
+    throw new Error(Array.isArray(body.detail) ? body.detail[0]?.msg : body.detail || `Erro HTTP ${response.status}`);
   }
   return body;
 }
@@ -190,6 +191,7 @@ async function toggleDisplay() {
     });
     currentState.display = result.after.display;
     renderDisplay(currentState);
+    loadHistory().catch(() => {});
   } catch (error) {
     renderDisplay(currentState);
     feedback.textContent = error.message;
@@ -329,7 +331,11 @@ async function selectDevice(deviceId) {
   showDeviceDetails(true);
   renderDeviceCards();
   renderSelected();
-  show("Aparelho selecionado.");
+  show("");
+  document.querySelector("#device").scrollIntoView({ block: "nearest" });
+  for (const id of ["timer-list", "history-list"]) {
+    document.getElementById(id).textContent = "Carregando…";
+  }
   try {
     await Promise.all([loadTimers(), loadHistory()]);
   } catch (error) {
@@ -338,6 +344,7 @@ async function selectDevice(deviceId) {
 }
 
 function render(body) {
+  stateUnavailable = false;
   readOnly = body.read_only === true;
   const providers = Object.keys(body.provider_errors || {}).map(
     (provider) => provider === "smartthings" ? "SmartThings" : "Elgin",
@@ -371,24 +378,29 @@ function render(body) {
   }
 }
 
-async function refresh() {
+async function refresh({ quiet = false } = {}) {
   if (isBusy) return;
   busy(true);
-  show("Consultando equipamento…");
+  if (!quiet) show("Consultando equipamento…");
   try {
     render(await request("/api/cloud/state"));
-    if (selectedDeviceId) {
-      await Promise.all([loadTimers(), loadHistory()]);
-      show("Estado atualizado.");
-    }
-    return true;
   } catch (error) {
+    stateUnavailable = true;
     setConnected(false);
     show(error.message, true);
     return false;
   } finally {
     busy(false);
   }
+  if (selectedDeviceId) {
+    try {
+      await Promise.all([loadTimers(), loadHistory()]);
+      if (!quiet) show("Estado atualizado.");
+    } catch (error) {
+      if (!quiet) show(error.message, true);
+    }
+  }
+  return true;
 }
 
 async function login() {
@@ -438,45 +450,45 @@ function climateChanges() {
   return changes;
 }
 
+async function sendDeviceCommand(path, fields, pending, success) {
+  if (isBusy || readOnly || stateUnavailable || !selectedDeviceId) return;
+  busy(true);
+  show(pending);
+  try {
+    const result = await request(path, {
+      method: "POST",
+      body: JSON.stringify({ device_id: selectedDeviceId, ...fields }),
+    });
+    const item = deviceItems.find((entry) => entry.device.endpoint_id === selectedDeviceId);
+    if (item && result.after) {
+      item.state = result.after;
+      renderDeviceCards();
+      renderSelected();
+    }
+    show(success);
+    loadHistory().catch(() => {});
+  } catch (error) {
+    show(error.message, true);
+  } finally {
+    busy(false);
+  }
+}
+
 async function sendPower(requested) {
   if (!selectedDeviceId) return show("Selecione um aparelho.", true);
   if (requested === currentState?.power) {
     return show(`O aparelho já está ${requested ? "ligado" : "desligado"}.`);
   }
-  busy(true);
-  show(requested ? "Ligando…" : "Desligando…");
-  try {
-    await request("/api/cloud/power", {
-      method: "POST",
-      body: JSON.stringify({ device_id: selectedDeviceId, value: requested }),
-    });
-  } catch (error) {
-    show(error.message, true);
-    busy(false);
-    return;
-  }
-  busy(false);
-  if (await refresh()) show("Comando confirmado pelo equipamento.");
+  await sendDeviceCommand("/api/cloud/power", { value: requested },
+    requested ? "Ligando…" : "Desligando…", "Comando confirmado pelo equipamento.");
 }
 
 async function toggleFeature(button) {
   if (!selectedDeviceId || !currentState) return show("Selecione um aparelho.", true);
   const feature = button.dataset.feature;
   const value = !Boolean(currentState[feature]);
-  busy(true);
-  show(`${value ? "Ativando" : "Desativando"} função…`);
-  try {
-    await request("/api/cloud/feature", {
-      method: "POST",
-      body: JSON.stringify({ device_id: selectedDeviceId, feature, value }),
-    });
-  } catch (error) {
-    show(error.message, true);
-    busy(false);
-    return;
-  }
-  busy(false);
-  if (await refresh()) show("Função confirmada pelo equipamento.");
+  await sendDeviceCommand("/api/cloud/feature", { feature, value },
+    value ? "Ativando função…" : "Desativando função…", "Função confirmada pelo equipamento.");
 }
 
 function formatDate(value) {
@@ -489,8 +501,10 @@ function formatDate(value) {
 }
 
 async function loadTimers() {
-  if (!selectedDeviceId) return;
-  const body = await request(`/api/timers?device_id=${encodeURIComponent(selectedDeviceId)}`);
+  const deviceId = selectedDeviceId;
+  if (!deviceId) return;
+  const body = await request(`/api/timers?device_id=${encodeURIComponent(deviceId)}`);
+  if (deviceId !== selectedDeviceId) return;
   const list = document.querySelector("#timer-list");
   list.replaceChildren();
   const active = body.timers.filter((timer) => ["pending", "running"].includes(timer.status));
@@ -511,6 +525,8 @@ async function loadTimers() {
     title.textContent = timer.action ? "Ligar" : "Desligar";
     detail.textContent = `${formatDate(timer.execute_at)} · ${timer.status === "running" ? "executando" : "agendado"}`;
     cancel.type = "button";
+    cancel.dataset.available = String(timer.status === "pending");
+    cancel.disabled = timer.status !== "pending";
     cancel.textContent = "Cancelar";
     cancel.addEventListener("click", () => cancelTimer(timer.id));
     copy.append(title, detail);
@@ -562,8 +578,10 @@ async function cancelTimer(timerId) {
 }
 
 async function loadHistory() {
-  if (!selectedDeviceId) return;
-  const body = await request(`/api/history?device_id=${encodeURIComponent(selectedDeviceId)}&limit=50`);
+  const deviceId = selectedDeviceId;
+  if (!deviceId) return;
+  const body = await request(`/api/history?device_id=${encodeURIComponent(deviceId)}&limit=50`);
+  if (deviceId !== selectedDeviceId) return;
   const list = document.querySelector("#history-list");
   list.replaceChildren();
   if (!body.events.length) {
@@ -614,28 +632,20 @@ document.querySelector("#apply").addEventListener("click", async () => {
     return show("Use uma temperatura entre 16 e 32 °C, em passos de 0,5 °C.", true);
   }
   if (!Object.keys(changes).length) return show("Altere um ajuste antes de aplicar.");
-  busy(true);
-  show("Aplicando ajustes…");
-  try {
-    await request("/api/cloud/climate", {
-      method: "POST",
-      body: JSON.stringify({ device_id: selectedDeviceId, ...changes }),
-    });
-  } catch (error) {
-    show(error.message, true);
-    busy(false);
-    return;
-  }
-  busy(false);
-  if (await refresh()) show("Ajustes confirmados pelo equipamento.");
+  await sendDeviceCommand("/api/cloud/climate", changes,
+    "Aplicando ajustes…", "Ajustes confirmados pelo equipamento.");
 });
 document.querySelectorAll(".command").forEach((button) => {
   button.addEventListener("click", () => sendPower(button.dataset.power === "true"));
 });
 document.querySelector("#logout").addEventListener("click", async () => {
-  await request("/api/auth/logout", { method: "POST" });
-  setAuthenticated(false);
-  show("Sessão encerrada.");
+  try {
+    await request("/api/auth/logout", { method: "POST" });
+    setAuthenticated(false);
+    show("Sessão encerrada.");
+  } catch (error) {
+    show(error.message, true);
+  }
 });
 
 function updateClock() {
@@ -648,7 +658,9 @@ function updateClock() {
 updateClock();
 setInterval(updateClock, 30000);
 setInterval(() => {
-  if (authenticated && selectedDeviceId && !isBusy && !Object.keys(climateChanges()).length) refresh();
+  if (!document.hidden && authenticated && selectedDeviceId && !isBusy && !Object.keys(climateChanges()).length) {
+    refresh({ quiet: true });
+  }
 }, 60000);
 request("/api/auth/session")
   .then((session) => {

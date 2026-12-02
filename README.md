@@ -35,6 +35,11 @@ Abra `http://localhost:8000/docs`. O acesso por outro dispositivo usa o IP do
 computador, por exemplo `http://192.168.68.73:8000/docs`, se o Firewall do
 Windows permitir. Nenhuma porta é aberta automaticamente no firewall.
 
+O diagnóstico de rede pela API aceita apenas endereços IPv4 privados listados
+em `ELGIN_DIAGNOSTIC_TARGETS`, separados por vírgulas. Defina a lista no servidor
+local para habilitar essa rota. O comando de diagnóstico no terminal continua
+disponível diretamente no computador que está na rede do aparelho.
+
 ## Testes
 
 ```powershell
@@ -88,6 +93,10 @@ Timers e histórico usam SQLite em `ELGIN_DATA_PATH` (padrão
 `data/elgin-control.db`). Isso é persistente no notebook-servidor. No Render
 gratuito, o disco é efêmero e o serviço pode adormecer, portanto os timers devem
 ser considerados apenas experimentais até a migração para o servidor local.
+
+Timers atrasados mais de cinco minutos são registrados como falha. Se a
+execução for interrompida após o início do envio, o painel registra que é
+preciso conferir o estado do aparelho antes de repetir o comando.
 
 ## Samsung SmartThings
 
