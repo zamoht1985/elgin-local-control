@@ -28,6 +28,10 @@ class SmartThingsOAuthError(RuntimeError):
     pass
 
 
+class SmartThingsGrantRejected(SmartThingsOAuthError):
+    pass
+
+
 class SmartThingsOAuthManager:
     def __init__(
         self,
@@ -146,10 +150,9 @@ class SmartThingsOAuthManager:
                 except (ValueError, aiohttp.ContentTypeError):
                     data = None
                 if response.status >= 300 or not isinstance(data, dict):
-                    message = data.get("error_description") if isinstance(data, dict) else None
-                    raise SmartThingsOAuthError(
-                        message or f"SmartThings OAuth HTTP {response.status}"
-                    )
+                    if isinstance(data, dict) and data.get("error") == "invalid_grant":
+                        raise SmartThingsGrantRejected("SmartThings rejected the grant")
+                    raise SmartThingsOAuthError(f"SmartThings OAuth HTTP {response.status}")
                 return data
 
     async def exchange_code(self, code: str, state: str) -> None:

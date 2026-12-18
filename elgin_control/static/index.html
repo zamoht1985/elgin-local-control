@@ -77,6 +77,7 @@
         <div class="device-list-heading"><h2>Ambientes</h2><span class="device-count" id="device-count">0 dispositivos</span></div>
         <div class="device-list" id="device-list" aria-label="Selecione um aparelho"></div>
         <p class="notice" id="provider-notice" role="status" hidden></p>
+        <p id="reconnect" hidden><a class="button" href="/api/smartthings/oauth/start">Reconectar SmartThings</a></p>
       </section>
       <section class="panel hero device-detail" hidden>
         <p class="eyebrow">Ar-condicionado</p><div class="device-heading"><h2 id="device">Aguardando equipamento</h2><div class="state-pill" id="state-pill"><span class="dot"></span><span id="power">—</span></div></div>
@@ -134,6 +135,6 @@
       </section>
     </main><p id="message" role="status" aria-live="polite"></p>
   </div>
-  <script src="/assets/app.js?v=dashboard-review"></script>
+  <script src="/assets/app.js?v=smartthings-reconnect"></script>
 </body>
 </html>

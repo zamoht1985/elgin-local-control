@@ -547,6 +547,24 @@ async def diagnose_device(
     return result.to_dict()
 
 
+def _smartthings_failure(exc: Exception) -> str:
+    from .smartthings import SmartThingsUnauthorized
+    from .smartthings_oauth import SmartThingsGrantRejected, SmartThingsOAuthError
+
+    if isinstance(exc, (SmartThingsGrantRejected, SmartThingsUnauthorized)):
+        return SMARTTHINGS_REJECTED
+    if isinstance(exc, SmartThingsOAuthError):
+        return "Falha na renovação da autorização do SmartThings."
+    if isinstance(exc, aiohttp.ClientSSLError):
+        return "Falha na conexão segura com o SmartThings."
+    if isinstance(exc, (aiohttp.ClientError, TimeoutError)):
+        return "Falha de comunicação com o SmartThings."
+    return "Não foi possível consultar o SmartThings."
+
+
+SMARTTHINGS_REJECTED = "O SmartThings recusou a autorização. Reconecte a conta Samsung."
+
+
 @app.get("/api/cloud/devices", dependencies=[Depends(require_api_token)])
 async def cloud_devices() -> dict[str, object]:
     devices: list[dict[str, object]] = []
@@ -565,8 +583,8 @@ async def cloud_devices() -> dict[str, object]:
         try:
             samsung = await _smartthings_client().list_controllable_devices()
             devices.extend(device.public_dict() for device in samsung)
-        except Exception:
-            errors["smartthings"] = "Não foi possível consultar o SmartThings."
+        except Exception as exc:
+            errors["smartthings"] = _smartthings_failure(exc)
     return {"devices": [_public_device(device) for device in devices], "provider_errors": errors}
 
 
@@ -615,7 +633,7 @@ async def _read_smartthings_states(scope: str) -> dict:
 
 
 @app.get("/api/cloud/state", dependencies=[Depends(require_api_token)])
-async def cloud_state(scope: Literal["all", "lights"] = "all") -> dict[str, object]:
+async def cloud_state(response: Response, scope: Literal["all", "lights"] = "all") -> dict[str, object]:
     sources = {}
     if scope == "all" and settings.cloud_username and settings.cloud_password:
         sources["aux_cloud"] = _read_aux_states()
@@ -629,13 +647,17 @@ async def cloud_state(scope: Literal["all", "lights"] = "all") -> dict[str, obje
     for provider, result in zip(sources, results, strict=True):
         if isinstance(result, Exception):
             errors[provider] = (
-                "Não foi possível consultar o SmartThings." if provider == "smartthings"
+                _smartthings_failure(result) if provider == "smartthings"
                 else "Não foi possível consultar a integração Elgin."
             )
         else:
             devices.extend(result["devices"])
+    headers = {}
+    if errors.get("smartthings") == SMARTTHINGS_REJECTED and _smartthings_oauth_manager().configured:
+        headers["X-SmartThings-Reconnect"] = "1"
     if not devices and errors:
-        raise HTTPException(status_code=502, detail=" ".join(errors.values()))
+        raise HTTPException(status_code=502, detail=" ".join(errors.values()), headers=headers)
+    response.headers.update(headers)
     return {
         "login": "ok", "devices": await asyncio.to_thread(_prepare_device_states, devices),
         "provider_errors": errors,

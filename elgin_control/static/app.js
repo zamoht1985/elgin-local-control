@@ -93,6 +93,9 @@ async function request(path, options = {}) {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   });
   const body = await response.json().catch(() => ({}));
+  if (path === "/api/cloud/state") {
+    document.querySelector("#reconnect").hidden = !response.headers.has("X-SmartThings-Reconnect");
+  }
   if (!response.ok) {
     if (response.status === 401) setAuthenticated(false);
     throw new Error(Array.isArray(body.detail) ? body.detail[0]?.msg : body.detail || `Erro HTTP ${response.status}`);
@@ -346,13 +349,10 @@ async function selectDevice(deviceId) {
 function render(body) {
   stateUnavailable = false;
   readOnly = body.read_only === true;
-  const providers = Object.keys(body.provider_errors || {}).map(
-    (provider) => provider === "smartthings" ? "SmartThings" : "Elgin",
-  );
   const notice = document.querySelector("#provider-notice");
   notice.textContent = [
     readOnly && "Painel em modo somente leitura.",
-    providers.length > 0 && `Integração indisponível: ${providers.join(", ")}.`,
+    ...Object.values(body.provider_errors || {}),
   ].filter(Boolean).join(" ");
   notice.hidden = !notice.textContent;
   const allItems = body.devices || [];

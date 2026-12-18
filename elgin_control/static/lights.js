@@ -16,6 +16,9 @@ async function request(path, options = {}) {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   });
   const body = await response.json().catch(() => ({}));
+  if (path.startsWith("/api/cloud/state")) {
+    document.querySelector("#reconnect").hidden = !response.headers.has("X-SmartThings-Reconnect");
+  }
   if (response.status === 401) {
     window.location.href = "/";
     throw new Error("Sua sessão expirou.");
