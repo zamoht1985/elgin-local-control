@@ -30,6 +30,12 @@ class SmartThingsUnauthorized(SmartThingsError):
     pass
 
 
+class SmartThingsHTTPError(SmartThingsError):
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__(f"SmartThings HTTP {status}")
+
+
 @dataclass(slots=True)
 class SmartThingsDevice:
     device_id: str
@@ -131,8 +137,7 @@ class SmartThingsClient:
                         data = None
                     response_status = response.status
                     if response_status >= 300 and response_status != 401:
-                        message = data.get("message") if isinstance(data, dict) else None
-                        raise SmartThingsError(message or f"SmartThings HTTP {response_status}")
+                        raise SmartThingsHTTPError(response_status)
                     if response_status != 401:
                         if not isinstance(data, dict):
                             raise SmartThingsError("invalid SmartThings response")
@@ -146,19 +151,24 @@ class SmartThingsClient:
     async def list_controllable_devices(self) -> list[SmartThingsDevice]:
         result = await self._request("GET", "/devices")
         devices: list[SmartThingsDevice] = []
-        for item in result.get("items", []):
+        for item in result.get("items") or []:
+            if not isinstance(item, dict) or not item.get("deviceId"):
+                continue
+            components = [c for c in item.get("components") or [] if isinstance(c, dict)]
             capabilities = {
                 capability.get("id")
-                for component in item.get("components", [])
-                for capability in component.get("capabilities", [])
+                for component in components
+                for capability in component.get("capabilities") or []
+                if isinstance(capability, dict)
             }
             is_air = bool(capabilities.intersection(
                 {"airConditionerMode", "thermostatCoolingSetpoint"}
             ))
             categories = {
                 category.get("name")
-                for component in item.get("components", [])
-                for category in component.get("categories", [])
+                for component in components
+                for category in component.get("categories") or []
+                if isinstance(category, dict)
             }
             identity = " ".join(
                 str(item.get(key) or "")

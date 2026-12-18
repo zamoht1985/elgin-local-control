@@ -548,18 +548,20 @@ async def diagnose_device(
 
 
 def _smartthings_failure(exc: Exception) -> str:
-    from .smartthings import SmartThingsUnauthorized
+    from .smartthings import SmartThingsHTTPError, SmartThingsUnauthorized
     from .smartthings_oauth import SmartThingsGrantRejected, SmartThingsOAuthError
 
     if isinstance(exc, (SmartThingsGrantRejected, SmartThingsUnauthorized)):
         return SMARTTHINGS_REJECTED
+    if isinstance(exc, SmartThingsHTTPError):
+        return f"O SmartThings recusou a consulta (HTTP {exc.status})."
     if isinstance(exc, SmartThingsOAuthError):
         return "Falha na renovação da autorização do SmartThings."
     if isinstance(exc, aiohttp.ClientSSLError):
         return "Falha na conexão segura com o SmartThings."
     if isinstance(exc, (aiohttp.ClientError, TimeoutError)):
         return "Falha de comunicação com o SmartThings."
-    return "Não foi possível consultar o SmartThings."
+    return f"Não foi possível consultar o SmartThings ({type(exc).__name__})."
 
 
 SMARTTHINGS_REJECTED = "O SmartThings recusou a autorização. Reconecte a conta Samsung."
