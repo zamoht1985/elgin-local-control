@@ -65,7 +65,7 @@ function render() {
   if (!lights.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "Nenhuma luz foi encontrada no SmartThings. Verifique a vinculação com a eWeLink.";
+    empty.textContent = stateUnavailable ? "Não foi possível consultar as luzes." : "Nenhuma luz configurada.";
     list.append(empty);
     return;
   }
@@ -121,7 +121,7 @@ async function refresh(silent = false) {
     const notice = document.querySelector("#light-notice");
     notice.textContent = [
       readOnly && "Painel em modo somente leitura.",
-      body.provider_errors?.smartthings && "Integração SmartThings indisponível.",
+      ...Object.values(body.provider_errors || {}),
     ].filter(Boolean).join(" ");
     notice.hidden = !notice.textContent;
     lights = (body.devices || []).filter((item) => item.device.category === "light");
@@ -190,7 +190,8 @@ function formatDate(value) {
 async function openSettings(item) {
   selected = item;
   document.querySelector("#settings-title").textContent = item.device.name;
-  document.querySelector("#settings-status").textContent = `${item.state ? (item.state.power ? "Acesa" : "Apagada") : "Indisponível"} · SmartThings`;
+  const provider = item.device.provider === "ewelink" ? "eWeLink" : "SmartThings";
+  document.querySelector("#settings-status").textContent = `${item.state ? (item.state.power ? "Acesa" : "Apagada") : "Indisponível"} · ${provider}`;
   document.querySelector("#alias").value = item.device.name;
   renderLevel(item.state);
   document.querySelector("#level-message").textContent = "";

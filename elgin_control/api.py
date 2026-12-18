@@ -25,6 +25,7 @@ from . import __version__
 from .config import Settings
 from .deployment import installation_id, running_on_alwaysdata, wait_for_deployment
 from .diagnostics import diagnose
+from .ewelink import CALLBACK, EWeLink, EWeLinkError
 from .history import ActivityStore
 
 settings = Settings.from_env()
@@ -32,17 +33,20 @@ active_installation = installation_id() if running_on_alwaysdata() else None
 activity_store = ActivityStore(settings.data_path)
 timer_tasks: dict[str, asyncio.Task[None]] = {}
 http_session: aiohttp.ClientSession | None = None
+ewelink: EWeLink | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global http_session
+    global http_session, ewelink
     http_session = aiohttp.ClientSession(
         connector=aiohttp.TCPConnector(limit=16, limit_per_host=8),
         cookie_jar=aiohttp.DummyCookieJar(),
     )
     deployment_task = None
     try:
+        if settings.api_token:
+            ewelink = EWeLink(activity_store, settings.api_token, settings.public_origin, http_session)
         for timer in activity_store.list_timers(pending_only=True):
             if timer["status"] == "running":
                 _fail_timer(timer, "Execução interrompida. Confira o estado do aparelho.")
@@ -60,6 +64,7 @@ async def lifespan(_: FastAPI):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         await http_session.close()
+        ewelink = None
         http_session = None
 
 
@@ -287,6 +292,10 @@ def _smartthings_available() -> bool:
 
 
 async def _set_power_by_provider(device_id: str, value: bool) -> dict[str, object]:
+    if device_id.startswith("ewelink:"):
+        if not ewelink:
+            raise ValueError("eWeLink indisponível.")
+        return await ewelink.set_power_confirmed(device_id, value)
     if _is_smartthings(device_id):
         return await _smartthings_client().set_power_confirmed(
             device_id.removeprefix("smartthings:"), value
@@ -463,6 +472,49 @@ async def auth_logout() -> Response:
     return response
 
 
+class EWeLinkCredentials(BaseModel):
+    app_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")
+    secret: str = Field(min_length=1, max_length=256)
+
+
+def _ewelink_admin(credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer())) -> EWeLink:
+    if not settings.api_token or not hmac.compare_digest(credentials.credentials.encode(), settings.api_token.encode()):
+        raise HTTPException(403, "Acesso administrativo necessário.")
+    if not ewelink:
+        raise HTTPException(503, "eWeLink indisponível.")
+    return ewelink
+
+
+@app.post("/api/ewelink/oauth/start")
+async def ewelink_start(body: EWeLinkCredentials, client: EWeLink = Depends(_ewelink_admin)):
+    return {"url": await client.start(body.app_id, body.secret)}
+
+
+@app.get(CALLBACK)
+async def ewelink_callback(
+    state: str = Query(pattern=r"^[0-9a-f]{48}$"),
+    region: str = Query(max_length=2),
+    code: str = Query(min_length=1, max_length=512),
+):
+    if not ewelink:
+        raise HTTPException(503, "eWeLink indisponível.")
+    try:
+        await ewelink.exchange(state, region, code)
+    except Exception as exc:
+        raise HTTPException(400, "Não foi possível concluir a conexão. Inicie uma nova autorização.") from exc
+    return HTMLResponse('<meta charset="utf-8"><p>eWeLink conectado. Volte ao computador para selecionar as luzes.</p>')
+
+
+@app.post("/api/ewelink/channels")
+async def ewelink_channels(
+    selected: list[str] | None = None, client: EWeLink = Depends(_ewelink_admin),
+):
+    try:
+        return await client.configure(selected)
+    except (EWeLinkError, aiohttp.ClientError, TimeoutError) as exc:
+        raise HTTPException(502, "Verifique a conexão e a seleção de canais do eWeLink.") from exc
+
+
 @app.get("/api/smartthings/oauth/start", dependencies=[Depends(require_api_token)])
 async def smartthings_oauth_start() -> Response:
     try:
@@ -584,10 +636,17 @@ async def cloud_devices() -> dict[str, object]:
                 devices.extend(family.get("shared_devices", []))
         except Exception:
             errors["aux_cloud"] = "Não foi possível consultar a integração Elgin."
+    direct_lights = ewelink and ewelink.enabled()
+    if direct_lights:
+        try:
+            lights = await ewelink.read_all_states()
+            devices.extend(item["device"] for item in lights["devices"])
+        except Exception:
+            errors["ewelink"] = "Não foi possível consultar o eWeLink."
     if _smartthings_available():
         try:
             samsung = await _smartthings_client().list_controllable_devices()
-            devices.extend(device.public_dict() for device in samsung)
+            devices.extend(device.public_dict() for device in samsung if not direct_lights or device.category != "light")
         except Exception as exc:
             errors["smartthings"] = _smartthings_failure(exc)
     return {"devices": [_public_device(device) for device in devices], "provider_errors": errors}
@@ -634,17 +693,22 @@ async def _read_smartthings_states(scope: str) -> dict:
     client = _smartthings_client()
     if scope == "lights":
         return await client.read_all_states(category="light")
+    if ewelink and ewelink.enabled():
+        return await client.read_all_states(category="air_conditioner")
     return await client.read_all_states()
 
 
 @app.get("/api/cloud/state", dependencies=[Depends(require_api_token)])
 async def cloud_state(
-    response: Response, scope: Literal["all", "lights", "elgin"] = "all",
+    response: Response, scope: Literal["all", "lights", "elgin", "without_smartthings"] = "all",
 ) -> dict[str, object]:
     sources = {}
     if scope != "lights" and settings.cloud_username and settings.cloud_password:
         sources["aux_cloud"] = _read_aux_states()
-    if scope != "elgin" and _smartthings_available():
+    direct_lights = ewelink and ewelink.enabled()
+    if direct_lights and scope != "elgin":
+        sources["ewelink"] = ewelink.read_all_states()
+    if (scope == "all" or (scope == "lights" and not direct_lights)) and _smartthings_available():
         sources["smartthings"] = _read_smartthings_states(scope)
     if not sources and scope == "all":
         raise HTTPException(status_code=503, detail="Nenhuma integração está configurada.")
@@ -653,10 +717,12 @@ async def cloud_state(
     errors = {}
     for provider, result in zip(sources, results, strict=True):
         if isinstance(result, Exception):
-            errors[provider] = (
-                _smartthings_failure(result) if provider == "smartthings"
-                else "Não foi possível consultar a integração Elgin."
-            )
+            if provider == "smartthings":
+                errors[provider] = _smartthings_failure(result)
+            elif provider == "ewelink":
+                errors[provider] = "Não foi possível consultar o eWeLink."
+            else:
+                errors[provider] = "Não foi possível consultar a integração Elgin."
         else:
             devices.extend(result["devices"])
     headers = {}

@@ -387,9 +387,9 @@ async function refresh({ quiet = false } = {}) {
   busy(true);
   if (!quiet) show("Consultando equipamento…");
   try {
-    const onlyElgin = quiet && smartThingsPlanError;
-    const body = await request(onlyElgin ? "/api/cloud/state?scope=elgin" : "/api/cloud/state");
-    if (onlyElgin) body.provider_errors.smartthings = smartThingsPlanError;
+    const skipSamsung = quiet && smartThingsPlanError;
+    const body = await request(skipSamsung ? "/api/cloud/state?scope=without_smartthings" : "/api/cloud/state");
+    if (skipSamsung) body.provider_errors.smartthings = smartThingsPlanError;
     render(body);
   } catch (error) {
     stateUnavailable = true;
