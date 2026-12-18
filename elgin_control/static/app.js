@@ -86,6 +86,8 @@ function setAuthenticated(value) {
   if (!value) setConnected(false);
 }
 
+let smartThingsPlanError = "";
+
 async function request(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -95,6 +97,8 @@ async function request(path, options = {}) {
   const body = await response.json().catch(() => ({}));
   if (path === "/api/cloud/state") {
     document.querySelector("#reconnect").hidden = !response.headers.has("X-SmartThings-Reconnect");
+    smartThingsPlanError = response.headers.has("X-SmartThings-Plan")
+      ? body.provider_errors?.smartthings || body.detail : "";
   }
   if (!response.ok) {
     if (response.status === 401) setAuthenticated(false);
@@ -383,7 +387,10 @@ async function refresh({ quiet = false } = {}) {
   busy(true);
   if (!quiet) show("Consultando equipamento…");
   try {
-    render(await request("/api/cloud/state"));
+    const onlyElgin = quiet && smartThingsPlanError;
+    const body = await request(onlyElgin ? "/api/cloud/state?scope=elgin" : "/api/cloud/state");
+    if (onlyElgin) body.provider_errors.smartthings = smartThingsPlanError;
+    render(body);
   } catch (error) {
     stateUnavailable = true;
     setConnected(false);

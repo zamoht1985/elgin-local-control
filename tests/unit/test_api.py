@@ -303,6 +303,33 @@ def test_lights_scope_and_api_payload_omit_provider_metadata(monkeypatch, tmp_pa
     smartthings.assert_awaited_once_with("lights")
 
 
+def test_smartthings_plan_block_preserves_elgin_refresh(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    import elgin_control.api as api_module
+    from elgin_control.smartthings import SmartThingsHTTPError
+
+    monkeypatch.setattr(settings, "api_token", "test-secret")
+    monkeypatch.setattr(settings, "cloud_username", "aux-test")
+    monkeypatch.setattr(settings, "cloud_password", "aux-test")
+    monkeypatch.setattr(api_module, "activity_store", ActivityStore(tmp_path / "events.db"))
+    monkeypatch.setattr(api_module, "_smartthings_available", lambda: True)
+    samsung = AsyncMock(side_effect=SmartThingsHTTPError(402))
+    monkeypatch.setattr(api_module, "_read_smartthings_states", samsung)
+    aux = AsyncMock(return_value={"devices": [{
+        "device": {"endpoint_id": "ac", "name": "Ar"}, "state": {"power": True},
+    }]})
+    monkeypatch.setattr(api_module, "_read_aux_states", aux)
+    client = TestClient(app, headers={"Authorization": "Bearer test-secret"})
+    reply = client.get("/api/cloud/state")
+    assert reply.headers["X-SmartThings-Plan"] == "blocked"
+    assert "402" in reply.json()["provider_errors"]["smartthings"]
+    assert "X-SmartThings-Reconnect" not in reply.headers
+    assert client.get("/api/cloud/state?scope=elgin").json()["devices"] == reply.json()["devices"]
+    samsung.assert_awaited_once_with("all")
+    assert "402" in client.get("/api/cloud/state?scope=lights").json()["detail"]
+
+
 def test_timer_does_not_execute_long_after_due_time(monkeypatch, tmp_path) -> None:
     import asyncio
     from datetime import datetime, timedelta, timezone

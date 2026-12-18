@@ -554,6 +554,8 @@ def _smartthings_failure(exc: Exception) -> str:
     if isinstance(exc, (SmartThingsGrantRejected, SmartThingsUnauthorized)):
         return SMARTTHINGS_REJECTED
     if isinstance(exc, SmartThingsHTTPError):
+        if exc.status == 402:
+            return SMARTTHINGS_PLAN
         return f"O SmartThings recusou a consulta (HTTP {exc.status})."
     if isinstance(exc, SmartThingsOAuthError):
         return "Falha na renovação da autorização do SmartThings."
@@ -561,10 +563,11 @@ def _smartthings_failure(exc: Exception) -> str:
         return "Falha na conexão segura com o SmartThings."
     if isinstance(exc, (aiohttp.ClientError, TimeoutError)):
         return "Falha de comunicação com o SmartThings."
-    return f"Não foi possível consultar o SmartThings ({type(exc).__name__})."
+    return "Não foi possível consultar o SmartThings."
 
 
 SMARTTHINGS_REJECTED = "O SmartThings recusou a autorização. Reconecte a conta Samsung."
+SMARTTHINGS_PLAN = "SmartThings bloqueado (HTTP 402). Verifique o plano e a cota da API Samsung."
 
 
 @app.get("/api/cloud/devices", dependencies=[Depends(require_api_token)])
@@ -635,11 +638,13 @@ async def _read_smartthings_states(scope: str) -> dict:
 
 
 @app.get("/api/cloud/state", dependencies=[Depends(require_api_token)])
-async def cloud_state(response: Response, scope: Literal["all", "lights"] = "all") -> dict[str, object]:
+async def cloud_state(
+    response: Response, scope: Literal["all", "lights", "elgin"] = "all",
+) -> dict[str, object]:
     sources = {}
-    if scope == "all" and settings.cloud_username and settings.cloud_password:
+    if scope != "lights" and settings.cloud_username and settings.cloud_password:
         sources["aux_cloud"] = _read_aux_states()
-    if _smartthings_available():
+    if scope != "elgin" and _smartthings_available():
         sources["smartthings"] = _read_smartthings_states(scope)
     if not sources and scope == "all":
         raise HTTPException(status_code=503, detail="Nenhuma integração está configurada.")
@@ -655,6 +660,8 @@ async def cloud_state(response: Response, scope: Literal["all", "lights"] = "all
         else:
             devices.extend(result["devices"])
     headers = {}
+    if errors.get("smartthings") == SMARTTHINGS_PLAN:
+        headers["X-SmartThings-Plan"] = "blocked"
     if errors.get("smartthings") == SMARTTHINGS_REJECTED and _smartthings_oauth_manager().configured:
         headers["X-SmartThings-Reconnect"] = "1"
     if not devices and errors:
